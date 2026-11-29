@@ -2356,7 +2356,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       /* 「清 / 缩」在同一个描边框里，跟旁边按钮同底色；hover 用 !important 压过按钮上的内联 transparent */
       #fj-bracket-seg button:hover { background: #eef2f7 !important; color: #0f172a !important; }
       /* 正文工具行：统一成边框盒，带边框的按钮与「清 / 缩」外框都是 22px 总高 */
-      #fj-body-max, #fj-auto-split, #fj-merge-comma-cols, #fj-vertical-punct, #fj-cancel-edit { box-sizing: border-box; }
+      #fj-body-max, #fj-auto-split, #fj-merge-comma-cols, #fj-simplify-cols, #fj-vertical-punct, #fj-cancel-edit { box-sizing: border-box; }
       .fj-card .fj-btn-primary { background: #2c3e66; border-color: #2c3e66; color: #fff; }
       .fj-card .fj-btn-primary:hover { background: #1e2c4d; border-color: #1e2c4d; color: #fff; }
       /* 复选框（底纹 / 版框等）：边框与输入框同色，勾选后深蓝底 + 白色对勾 */
@@ -2917,6 +2917,49 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       if (!hit) break;
     }
     return merged;
+  }
+
+  // ========== 简化列：按文本合并各列（「简」）==========
+  // 规则：非空列依次合并成一列；空列（空白行）删除，但它是硬边界——
+  // 空列之后的列另起一列，不并入空列之前的列；标题/作者行自成一行，也当边界
+  // 例外：作者行（\u0002…）若紧跟在一列还没有作者的标题行之后，就并到标题列尾
+  function simplifyColumnsByText(text) {
+    const lines = String(text || '').split('\n');
+    const out = [];
+    let group = '';
+    let merged = 0;
+    let blanks = 0;
+    const flush = () => { if (group) { out.push(group); group = ''; } };
+    lines.forEach((line) => {
+      if (line.charAt(0) === TITLE_LINE_MARK) {
+        flush();
+        out.push(line);
+        return;
+      }
+      if (line.charAt(0) === AUTHOR_LINE_MARK) {
+        const prev = out.length ? out[out.length - 1] : '';
+        const authorText = line.slice(1).trim();
+        // 上一行是标题列且还没作者 → 作者接到标题列尾（同一列，标题后小字）
+        if (authorText && prev && prev.charAt(0) === TITLE_LINE_MARK && prev.indexOf(AUTHOR_LINE_MARK) < 0) {
+          out[out.length - 1] = prev + AUTHOR_LINE_MARK + authorText;
+          merged++;
+          return;
+        }
+        flush();
+        out.push(line);
+        return;
+      }
+      const t = line.trim();
+      if (!t) {
+        flush();
+        blanks++;
+        return;
+      }
+      if (!group) group = line;
+      else { group += t; merged++; }
+    });
+    flush();
+    return { text: out.join('\n'), merged, blanks };
   }
 
   // ========== 预览分页（与打印同一套算法） ==========
@@ -3590,10 +3633,11 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       <div style="display: flex; gap: 6px;">
         <button id="fj-body-max" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="最大化编辑">⤢</button>
         <button id="fj-auto-split" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="自动分段：句号、叹号、问号后断行（每句一列）">¶</button>
-        <button id="fj-merge-comma-cols" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把逗号处断开的后半句接回当前列">合</button>
-        <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">竖标</button>
+        <button id="fj-merge-comma-cols" style="height: 22px; width: 22px; padding: 0; font-size: 11px; line-height: 1;" title="把逗号处断开的后半句接回当前列">，</button>
+        <button id="fj-simplify-cols" style="height: 22px; width: 22px; padding: 0; font-size: 11px; line-height: 1;" title="把各列合并成一列；空列删除，但空列之后的列不并入前面的列">。</button>
+        <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">标</button>
         <span id="fj-bracket-seg" style="display: inline-flex; align-items: stretch; height: 22px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #f8fafc; box-sizing: border-box;">
-          <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="清：清理括号及其内容">清</button>
+          <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="删：清理括号及其内容">删</button>
           <button id="fj-shrink-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; border-left: 1px solid #e2e8f0; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 缩：保留括号内容，字号缩为正文一半、颜色改深蓝（古籍小字夹注）">缩</button>
         </span>
         <button id="fj-cancel-edit" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;">还原</button>
@@ -5136,6 +5180,27 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         el.value = head + res.text;
         if (typeof applyBodyText === 'function') applyBodyText();
         showToast(`已分成 ${res.added} 段`, 1500);
+      });
+    }
+
+    // 简：把各列合并（空列删除并作为合并边界）
+    const simplifyBtn = document.getElementById('fj-simplify-cols');
+    if (simplifyBtn) {
+      simplifyBtn.addEventListener('click', () => {
+        const el = document.getElementById('fj-body-text');
+        if (!el) return;
+        const src = el.value;
+        const end = getEpigraphProtectedEnd(src);   // 题记段不参与合并
+        const head = end > 0 ? src.slice(0, end) : '';
+        const bodyPart = end > 0 ? src.slice(end) : src;
+        const res = simplifyColumnsByText(bodyPart);
+        if (!res.merged && !res.blanks) { showToast('已经是一列了', 1500); return; }
+        el.value = head + res.text;
+        if (typeof applyBodyText === 'function') applyBodyText();
+        const parts = [];
+        if (res.merged) parts.push(`合并 ${res.merged} 列`);
+        if (res.blanks) parts.push(`删除 ${res.blanks} 个空列`);
+        showToast(`已${parts.join('，')}`, 1500);
       });
     }
 
