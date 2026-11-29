@@ -165,7 +165,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 // ========== 右键菜单 ==========
 // 「智能模式」开关 + 「历史记录」子菜单（点打印/下载图片时写入的最近记录）
 const HISTORY_KEY = 'printHistory';
-const HISTORY_MENU_MAX = 20;   // 菜单里最多列这么条（存储本身不设上限）
+const HISTORY_MENU_MAX = 20;   // 菜单里最多列这么多条
 
 function getSync(key) {
   return new Promise((res) => chrome.storage.sync.get([key], (v) => res(v || {})));

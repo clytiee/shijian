@@ -75,7 +75,7 @@ function currentList() {
   return allRecords
     .map((rec, i) => ({ rec, i }))
     .filter(({ rec }) => {
-      const hay = [rec.title, rec.author, rec.text].join('\n').toLowerCase();
+      const hay = [rec.title, rec.author, rec.text, rec.url, rec.pageTitle].join('\n').toLowerCase();
       return hay.includes(q);
     });
 }
