@@ -700,6 +700,7 @@ function renderElementToCanvas(element, scale = 2) {
       const w = Math.ceil(element.scrollWidth);
       const h = Math.ceil(element.scrollHeight);
       const clone = element.cloneNode(true);
+      clone.querySelectorAll('.fj-col-no, .fj-col-numbers').forEach((n) => n.remove());  // 列序号只在预览里显示
       clone.style.cssText = (clone.style.cssText || '') + ';margin:0;padding:0;background:#fff;';
 
       const xml = new XMLSerializer().serializeToString(clone);
@@ -921,6 +922,12 @@ async function captureAndDownload(panelElement, contentElement, titleValue) {
 const PAPER_MM = { A5: { w: 148, h: 210 }, A4: { w: 210, h: 297 } };
 const PRINT_MARGIN_MM = 8;          // 打印页边距
 const PX_PER_MM = 96 / 25.4;       // 打印按 96dpi 计算
+
+// 竖排字体链：量尺和预览/打印必须用同一套，否则「每列字数」会算偏
+function verticalFontFamilyCss() {
+  const fam = (typeof currentFontFamily !== 'undefined' && currentFontFamily) ? currentFontFamily : '方正金陵';
+  return `'${fam}', 'FZJinL-B_GBJF', '华文楷书', 'KaiTi', '宋体', serif`;
+}
 
 // 测量竖排下一个字沿列方向的实际占高（px），受字号、行距、字体影响
 function measureCharAdvance(fontSize = '14pt', lineHeight = 1.5) {
@@ -1266,7 +1273,9 @@ function buildPageFrame(colsOfPage, innerHmm, marginMm, pageNo, pageWmm, colWmmO
   let pitchPx = 0;
 
   if (fullMode) {
-    frameWpx = innerWpx + padXPx * 2 - ruleShiftPx;
+    // 版框左右各外扩 padX，两侧对称；不能再减 ruleShiftPx，否则左边缘内缩，
+    // 内侧细线会压到最左（最后一）列上，看起来就是最后一列变窄
+    frameWpx = innerWpx + padXPx * 2;
     // 列距 = (版心宽 + 列间距) / 总列数：这样 slots 列正好充满版心，左边缘与框内线齐
     fullPitchPx = (innerWpx + gapPx) / slotsOfFull;
   } else {
@@ -1295,9 +1304,10 @@ function buildPageFrame(colsOfPage, innerHmm, marginMm, pageNo, pageWmm, colWmmO
       if (xLeft > FRAME_INNER_INSET_PX + 0.5) ruleXs.push(xLeft);
     };
     if (fullMode) {
-      // 按新的等宽列距逐条画：第 i 条界行在 (i 列距 − 半列距) 处；总列数含空白列
+      // 按新的等宽列距逐条画：第 i 条界行在 (i 列距 − 半列距) 处；总列数含空白列。
+      // 这里不再减 ruleShiftPx：上面 frameWpx 也去掉了这个偏移，两处同步才不会让界行整体右移
       for (let i = 1; i < slotsOfFull; i++) {
-        pushRule(Math.round(padXPx + i * fullPitchPx - gapPx / 2 - ruleShiftPx));
+        pushRule(Math.round(padXPx + i * fullPitchPx - gapPx / 2));
       }
     } else {
       const xOfRule = (col) => Math.round((col.rightMm + col.widthPx / PX_PER_MM + FRAME_GAP_MM / 2 + padX) * PX_PER_MM) - ruleShiftPx;
@@ -1380,9 +1390,11 @@ function buildPageModel(columnEls, opts) {
       fontWeight: cs.fontWeight,
       lineHeight: cs.lineHeight,
       letterSpacing: cs.letterSpacing,
-      color: cs.color
+      color: cs.color,
+      isEpigraph: el.classList.contains('epigraph')   // 题记列字号小，满页等宽时需单独水平居中
     };
-    if (rect.height > usableHpx + 3 && text.length > 1 && !el.querySelector('*')) {
+    // 题记列字数由用户/实测指定，即使高过一页也不在预览里二次切列，否则多出来的字会跑进新列
+    if (rect.height > usableHpx + 3 && text.length > 1 && !el.querySelector('*') && !el.classList.contains('epigraph')) {
       // 列比一页可用高度还高时按高度切列，避免跨页断字
       const maxChars = Math.max(1, Math.floor((text.length * usableHpx) / rect.height));
       for (const chunk of sliceColumnText(text, maxChars)) {
@@ -1397,12 +1409,27 @@ function buildPageModel(columnEls, opts) {
     }
   });
 
+  // 「满页」模式：每列都按“铺满版心的等宽列”排版，列数取按正文列宽能整列放下的个数。
+  // 分页必须按这个保证宽度来算：最后一列放不下就整列移到下一页，
+  // 本页不足一整列的余量再平均分给本页已有的列（见下面的 fillPageWidth）。
+  // 否则仍然是按自然列宽分页、却按满页宽度渲染，最后会挤出一列窄列。
+  const fullPage = !!currentFrameFullPage;
+  const fullBaseWmm = fullPage
+    ? cols.reduce((m, c) => Math.max(m, c.naturalWidthPx || c.widthPx), 0) / PX_PER_MM
+    : 0;
+  const fullSlots = fullPage && fullBaseWmm > 0
+    ? Math.max(1, Math.floor((innerWmm + GAP_MM) / (fullBaseWmm + GAP_MM)))
+    : 0;
+
   const pages = [];
   let pageCols = [];
   let usedWmm = 0;
   cols.forEach((col) => {
-    const widthMm = col.widthPx / PX_PER_MM;
-    if (pageCols.length && usedWmm + widthMm > innerWmm) {
+    const widthMm = fullPage ? innerWmm / fullSlots : col.widthPx / PX_PER_MM;
+    const pageFull = fullPage
+      ? pageCols.length >= fullSlots
+      : (pageCols.length && usedWmm + widthMm > innerWmm);
+    if (pageFull) {
       pages.push(pageCols);
       pageCols = [];
       usedWmm = 0;
@@ -1412,9 +1439,9 @@ function buildPageModel(columnEls, opts) {
     usedWmm += widthMm + GAP_MM;
   });
   if (pageCols.length) pages.push(pageCols);
-  // 除最后一页外，每页列宽铺满版心
+  // 满页：每一页（含末页）都把本页列宽铺满版心；非满页：除末页外铺满
   pages.forEach((p, i) => {
-    if (i < pages.length - 1) fillPageWidth(p, innerWmm, GAP_MM);
+    if (fullPage || i < pages.length - 1) fillPageWidth(p, innerWmm, GAP_MM);
   });
 
   return {
@@ -1426,6 +1453,8 @@ function buildPageModel(columnEls, opts) {
     innerHmm,
     innerWmm,
     gapMm: GAP_MM,
+    fullPage,
+    fullSlots,
     paperSize,
     orientation
   };
@@ -2059,6 +2088,8 @@ function getMaxColumnsPerPage(paperSize) {
 const PRINT_HISTORY_KEY = 'printHistory';
 const HISTORY_MODE_KEY = 'historyRecordMode';
 const HISTORY_MODE_DEFAULT = ['print'];
+// 题记列数按网页地址记忆：{ [location.href]: 列数 }
+const EPIGRAPH_COUNT_BY_URL_KEY = 'epigraphCountByUrl';
 
 function readBodyTextForHistory() {
   const bodyEl = document.getElementById('fj-body-text');
@@ -2159,6 +2190,10 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
   // 纸张大小变量
   let currentPaperSize = 'A5'; // 默认 A5
   let maxCharsPerColumn = 37; // A5 默认每列 37 字
+  // 题记每列字数：null = 按当前版面自动实测；数字 = 用户在「列字数」框里回车指定的值
+  let userEpigraphCharsPerColumn = null;
+  // 已应用的题记原文（按题记列数从原文取出的那一段），供自动分段时保护这段不被断行
+  let appliedEpigraphText = '';
 
   const existingPanel = document.getElementById('fj-a5-panel');
   if (existingPanel) existingPanel.remove();
@@ -2399,6 +2434,13 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         overflow: visible;
         text-align: start;
       }
+      /* 题记列：字号仅为正文 2/3，满页等宽时竖排文字会天然靠右，这里让文字在列宽内水平居中 */
+      .fj-page .vcol.fj-epi-col {
+        display: flex;
+        flex-direction: column;
+        justify-content: center;
+        align-items: flex-start;
+      }
 
       .vertical-paragraph {
         writing-mode: vertical-rl;
@@ -2431,6 +2473,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         .fj-title-toolbar, .fj-epigraph-toolbar, .fj-layout-toolbar, .fj-lineheight-toolbar {
           display: none !important;
         }
+        .fj-col-no, .fj-col-numbers { display: none !important; }
       }
     `;
     document.head.appendChild(styleAnim);
@@ -2494,15 +2537,16 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
   
   toolbar.appendChild(titleContainer);
   
-  // 题记（并入标题卡片）
+  // 题记 + 列字数：同一行，输入后按回车应用（列字数只影响题记列）
   const epigraphToolbar = document.createElement('div');
   epigraphToolbar.className = 'fj-epigraph-toolbar';
   epigraphToolbar.style.cssText = `display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding-top: 8px; margin-top: 2px; border-top: 1px dashed #e2e8f0;`;
   epigraphToolbar.innerHTML = `
     <div style="display: flex; align-items: center; gap: 6px; width: 100%; flex-wrap: nowrap; white-space: nowrap;">
       <span style="font-size: 12px; color: #475569; flex-shrink: 0;">题记</span>
-      <input id="fj-epigraph-count" type="text" inputmode="numeric" value="0" title="标题列后的题记列数" style="width:30px; height:20px; font-size:11px; padding:0 4px; text-align:center; flex-shrink:0;">
-      <button id="fj-apply-epigraph" class="fj-btn-primary" title="应用题记设置" style="height:22px; padding:0 6px; font-size:11px; line-height:1; flex-shrink:0;">应用</button>
+      <input id="fj-epigraph-count" type="text" inputmode="numeric" value="0" title="标题列后的题记列数，改完按回车应用" style="width:30px; height:20px; font-size:11px; padding:0 4px; text-align:center; flex-shrink:0;">
+      <span style="font-size: 12px; color: #475569; flex-shrink: 0;">列字数</span>
+      <input id="fj-epigraph-chars" type="text" inputmode="numeric" value="0" title="题记每列字数：系统按纸张/字号/行距实测，改完按回车应用；清空后回车恢复自动" style="width: 38px; height: 20px; font-size: 11px; padding: 0 4px; text-align: center; flex-shrink: 0;">
       <div class="fj-pill fj-pill-sm" title="标题列后的题记列数（点击立即生效）" style="margin-left: auto; flex-shrink: 0;">
         <button id="fj-epigraph-quick-1">1</button>
         <button id="fj-epigraph-quick-2">2</button>
@@ -2830,9 +2874,36 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     });
   }
 
+  // 第一页列序号：画在版框外框线上方（页边距里），按实际渲染列的位置对齐；右起第 1 列不标号，第 2 列起标 1、2、3…
+  function renderColumnNumbers() {
+    const pageEl = pagesWrap.querySelector('.fj-page[data-page="1"]');
+    if (!pageEl) return;
+    pageEl.querySelector('.fj-col-numbers')?.remove();
+    const cols = Array.from(pageEl.querySelectorAll('.vcol'));
+    if (!cols.length) return;
+    const pageRect = pageEl.getBoundingClientRect();
+    // 版框顶 = 上页边距；序号底边再留 6px 空隙
+    const frameTopPx = Math.round(currentMarginMm * PX_PER_MM);
+    const topPx = Math.max(2, frameTopPx - 15);
+    const overlay = document.createElement('div');
+    overlay.className = 'fj-col-numbers';
+    overlay.style.cssText = `position:absolute;left:0;right:0;top:${topPx}px;height:12px;pointer-events:none;z-index:2;`;
+    cols.forEach((col, idx) => {
+      if (idx === 0) return;   // 第 1 列不标号，从第 2 列起显示
+      const r = col.getBoundingClientRect();
+      const centerX = r.left - pageRect.left + r.width / 2;
+      const num = document.createElement('span');
+      num.className = 'fj-col-no';
+      num.textContent = String(idx);   // 第 1 列不标号，从第 2 列起依次标 1、2、3…
+      num.style.cssText = `position:absolute;left:${centerX.toFixed(1)}px;top:0;transform:translateX(-50%);font-family:system-ui,sans-serif;font-size:9px;line-height:12px;color:rgba(100,116,139,.45);white-space:nowrap;`;
+      overlay.appendChild(num);
+    });
+    pageEl.appendChild(overlay);
+  }
+
   function renderPreviewPages() {
     if (!pagesWrap) return;
-    const { pages, pageWmm, pageHmm, MARGIN_MM } = computePages();
+    const { pages, pageWmm, pageHmm, MARGIN_MM, fullPage, fullSlots } = computePages();
     // 标题右侧显示总页数
     const pageCountEl = document.getElementById('fj-page-count');
     if (pageCountEl) pageCountEl.textContent = pages.length ? `共 ${pages.length} 页` : '';
@@ -2844,26 +2915,32 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
 
     pagesWrap.innerHTML = pages.map((colsOfPage, pageIndex) => {
       const pm = pageMargins(pageIndex + 1);
-      // 「满页」模式：按版面设定的列距算本页能放下的整列数（含左侧空白列），
-      // 不足一列的余量舍弃，剩余宽度按总列数平摊 → 列宽略大于设定值
+      // 「满页」模式：列数与分页共用 buildPageModel 算出的满页列数，保证每列等宽、铺满版心；
+      // 放不下的最后一列已在分页时移到下一页，本页不足一列的余量平摊给本页各列。
       const availWmm = pageWmm - pm.left - pm.right;
-      const baseWmm = (colsOfPage[0] && colsOfPage[0].naturalWidthPx)
-        ? colsOfPage[0].naturalWidthPx / PX_PER_MM
-        : (colsOfPage[0] ? colsOfPage[0].widthPx / PX_PER_MM : 0);
-      const pitchMm = baseWmm + 2.6;
-      let slots = pitchMm > 0 ? Math.floor((availWmm + 2.6) / pitchMm) : 0;
-      slots = Math.max(slots, colsOfPage.length, 1);
+      let slots;
+      if (fullPage && fullSlots > 0) {
+        slots = fullSlots;
+      } else {
+        const baseWmm = (colsOfPage[0] && colsOfPage[0].naturalWidthPx)
+          ? colsOfPage[0].naturalWidthPx / PX_PER_MM
+          : (colsOfPage[0] ? colsOfPage[0].widthPx / PX_PER_MM : 0);
+        const pitchMm = baseWmm + 2.6;
+        slots = pitchMm > 0 ? Math.floor((availWmm + 2.6) / pitchMm) : 0;
+        slots = Math.max(slots, colsOfPage.length, 1);
+      }
       const effWmm = currentFrameFullPage ? (availWmm - 2.6 * (slots - 1)) / slots : 0;
       const colsHtml = colsOfPage.map((col) => `
-        <div class="vcol" style="width:${(effWmm > 0 ? effWmm : col.widthPx / PX_PER_MM).toFixed(2)}mm;font-size:${col.fontSize};line-height:${col.lineHeight};font-weight:${col.fontWeight};letter-spacing:${col.letterSpacing || 'normal'};color:${col.color || '#1e293b'};font-family:'${currentFontFamily}', 'FZJinL-B_GBJF', '华文楷书', 'KaiTi', '宋体', serif;">${col.html}</div>
+        <div class="vcol${col.isEpigraph ? ' fj-epi-col' : ''}" style="width:${(effWmm > 0 ? effWmm : col.widthPx / PX_PER_MM).toFixed(2)}mm;font-size:${col.fontSize};line-height:${col.lineHeight};font-weight:${col.fontWeight};letter-spacing:${col.letterSpacing || 'normal'};color:${col.color || '#1e293b'};font-family:${verticalFontFamilyCss()};">${col.html}</div>
       `).join('');
       const frameHtml = buildPageFrame(colsOfPage, bandHmm, MARGIN_MM, pageIndex + 1, pageWmm, effWmm, slots);
       return `<div class="fj-page" data-page="${pageIndex + 1}" style="width:${pageWmm}mm;height:${pageHmm}mm;padding:${MARGIN_MM + framePadY}mm ${pm.right}mm ${MARGIN_MM + framePadY}mm ${pm.left}mm;justify-content:${currentVerticalCenter ? 'center' : 'flex-start'};${currentAntiquePaper ? antiquePaperBackground() : ''}"><div class="fj-cols">${colsHtml}</div>${frameHtml}</div>`;
     }).join('');
     // 渲染完立即按真实位置校正框的上下边界（预览、打印、导图都吃这套内联样式）
     syncFrameGeometry();
+    renderColumnNumbers();
     // 字体/排版可能晚一帧才稳定，再校一次
-    requestAnimationFrame(syncFrameGeometry);
+    requestAnimationFrame(() => { syncFrameGeometry(); renderColumnNumbers(); });
   }
 
   // 题记列号从“标题/作者列”之后开始计数
@@ -2880,10 +2957,92 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     return isNaN(n) ? 0 : n;
   }
 
-  function applyEpigraphFormat() {
+  // 题记列数按网页地址记忆：同一 URL 下次打开预览时自动恢复
+  function getEpigraphUrlKey() {
+    try { return (typeof location !== 'undefined' && location.href) ? location.href : ''; }
+    catch (e) { return ''; }
+  }
+  function saveEpigraphCountForUrl(count) {
+    const url = getEpigraphUrlKey();
+    if (!url) return;
+    try {
+      chrome.storage.local.get([EPIGRAPH_COUNT_BY_URL_KEY], (r) => {
+        const map = (r && r[EPIGRAPH_COUNT_BY_URL_KEY] && typeof r[EPIGRAPH_COUNT_BY_URL_KEY] === 'object')
+          ? { ...r[EPIGRAPH_COUNT_BY_URL_KEY] } : {};
+        if (count > 0) map[url] = count;
+        else delete map[url];
+        chrome.storage.local.set({ [EPIGRAPH_COUNT_BY_URL_KEY]: map });
+      });
+    } catch (e) {}
+  }
+
+  // 题记每列字数：用与真实题记列完全一致的量尺（字体/字号/行距）实测，
+  // 不能走 measureMaxCharsPerColumn：那个量尺的字体链和题记列不一样，会少算好几个字
+  function getAutoEpigraphCharsPerColumn() {
+    const vc = contentArea.querySelector('.vertical-content');
+    if (!vc) return 1;
+    const ruler = document.createElement('div');
+    ruler.className = 'vertical-paragraph epigraph';
+    ruler.style.lineHeight = currentLineHeight;
+    ruler.style.fontSize = (currentFontSize * 2 / 3) + 'pt';
+    ruler.style.fontFamily = verticalFontFamilyCss();
+    vc.appendChild(ruler);
+    const probe = ruler.cloneNode(false);
+    probe.style.cssText = (ruler.getAttribute('style') || '') +
+      ';position:absolute;left:-9999px;top:0;visibility:hidden;';
+    vc.appendChild(probe);
+    const maxH = getColumnHeightPx(currentPaperSize, layoutMode) - 3;
+    let best = 1;
+    probe.textContent = '国';
+    if (probe.getBoundingClientRect().height <= maxH) {
+      let lo = 1, hi = 240;
+      while (lo <= hi) {
+        const mid = Math.floor((lo + hi) / 2);
+        probe.textContent = '国'.repeat(mid);
+        if (probe.getBoundingClientRect().height <= maxH) { best = mid; lo = mid + 1; }
+        else hi = mid - 1;
+      }
+    }
+    probe.remove();
+    ruler.remove();
+    return best;
+  }
+  // 把题记列实际采用的值回填到输入框；正在输入时不覆盖
+  function syncEpigraphCharsInput(value) {
+    const input = document.getElementById('fj-epigraph-chars');
+    if (!input || document.activeElement === input) return;
+    const v = userEpigraphCharsPerColumn !== null
+      ? userEpigraphCharsPerColumn
+      : (value == null ? getAutoEpigraphCharsPerColumn() : value);
+    if (input.value !== String(v)) input.value = String(v);
+  }
+
+  // 自动分段只作用于正文：算出题记原文在原文串里的结束位置。
+  // 题记原文来自渲染列，不含换行/行首标记；在原文里忽略这些不可见字符后定位，
+  // 再把可见字符数映射回原文下标，得到的下标之后才是正文。
+  function getEpigraphProtectedEnd(src) {
+    if (!appliedEpigraphText) return -1;
+    const s = String(src || '');
+    const visible = s.replace(/[\n\u0001\u0002]/g, '');
+    const pos = visible.indexOf(appliedEpigraphText);
+    if (pos < 0) return -1;
+    const visibleEnd = pos + appliedEpigraphText.length;
+    let seen = 0;
+    for (let i = 0; i < s.length; i++) {
+      const c = s[i];
+      if (c === '\n' || c === TITLE_LINE_MARK || c === AUTHOR_LINE_MARK) continue;
+      if (seen >= visibleEnd) return i;
+      seen++;
+    }
+    return s.length;
+  }
+
+  function applyEpigraphFormat(silent = false) {
     console.log('[DEBUG] ===== applyEpigraphFormat 按钮点击 =====');
     
     const count = getEpigraphCount();
+    // 按网页地址记住本次题记列数（0 = 清除该网页的记录）
+    saveEpigraphCountForUrl(count);
     console.log('[DEBUG] 题记列数:', count);
     
     const verticalContentDiv = contentArea.querySelector('.vertical-content');
@@ -2900,8 +3059,9 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     allParagraphs.forEach(para => para.classList.remove('epigraph'));
     
     if (count <= 0) {
+      appliedEpigraphText = '';
       console.log('[DEBUG] 清除题记范围');
-      showToast('📜 题记范围已清除', 1200);
+      if (!silent) showToast('📜 题记范围已清除', 1200);
       return;
     }
     
@@ -2910,12 +3070,13 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     let endIndex = offset + count - 1;
     
     if (startIndex >= allParagraphs.length) {
-      showToast(`⚠️ 列范围超出（共 ${allParagraphs.length - offset} 列正文）`, 1500);
+      appliedEpigraphText = '';
+      if (!silent) showToast(`⚠️ 列范围超出（共 ${allParagraphs.length - offset} 列正文）`, 1500);
       return;
     }
     if (endIndex >= allParagraphs.length) {
       endIndex = allParagraphs.length - 1;
-      showToast(`⚠️ 只有 ${allParagraphs.length - offset} 列正文，已取到最后一列`, 1500);
+      if (!silent) showToast(`⚠️ 只有 ${allParagraphs.length - offset} 列正文，已取到最后一列`, 1500);
     }
     
     /*
@@ -2950,32 +3111,41 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     }
     
     oldEpigraphCount = columnsToReplace.length;
+    // 记住题记原文：自动分段时只处理它后面的正文，避免题记被重新断行打乱
+    appliedEpigraphText = epigraphText;
     console.log(`[DEBUG] 题记范围共 ${columnsToReplace.length} 列，合并后 ${epigraphText.length} 字`);
     
-    // 按题记字号（正文 2/3）、当前行距直接实测真实文字的分列位置：每列顶到列底
+    // 题记分列：默认按题记字号实测高度切列；用户在「列字数」里指定过就按指定字数切
     const epigraphFontPt = currentFontSize * 2 / 3;
-    const columnHpx = getColumnHeightPx(currentPaperSize, layoutMode);
-    // 用真实的题记段落当量尺（样式与最终渲染一致，避免量尺偏高/偏低一两个字）
-    const epigraphRuler = document.createElement('div');
-    epigraphRuler.className = 'vertical-paragraph epigraph';
-    epigraphRuler.style.lineHeight = currentLineHeight;
-    epigraphRuler.style.fontSize = epigraphFontPt + 'pt';
-    verticalContentDiv.appendChild(epigraphRuler);
-    let epigraphColumns = splitTextByVerticalHeight(
-      epigraphText, epigraphFontPt + 'pt', Math.max(1, currentLineHeight), columnHpx - 3, epigraphRuler);
-    epigraphRuler.remove();
-    const capChars = epigraphColumns.reduce((m, c) => Math.max(m, c.length), 0);
-    // 只有最后一列“只剩一两个字”时才改成均分（避免出现一条窄列）；
-    // 否则按满列切，前面各列都顶到列底，末列有剩多少算多少
-    if (epigraphColumns.length > 1 && capChars > 2) {
-      const lastLen = epigraphColumns[epigraphColumns.length - 1].length;
-      if (lastLen <= 4) {
-        const nCols = epigraphColumns.length;
-        const per = Math.max(1, Math.ceil(epigraphText.length / nCols));
-        epigraphColumns = sliceColumnText(epigraphText, Math.min(per, capChars));
+    let epigraphColumns;
+    if (userEpigraphCharsPerColumn !== null) {
+      epigraphColumns = sliceColumnText(epigraphText, userEpigraphCharsPerColumn);
+    } else {
+      const columnHpx = getColumnHeightPx(currentPaperSize, layoutMode);
+      // 用真实的题记段落当量尺（样式与最终渲染一致，避免量尺偏高/偏低一两个字）
+      const epigraphRuler = document.createElement('div');
+      epigraphRuler.className = 'vertical-paragraph epigraph';
+      epigraphRuler.style.lineHeight = currentLineHeight;
+      epigraphRuler.style.fontSize = epigraphFontPt + 'pt';
+      epigraphRuler.style.fontFamily = verticalFontFamilyCss();
+      verticalContentDiv.appendChild(epigraphRuler);
+      epigraphColumns = splitTextByVerticalHeight(
+        epigraphText, epigraphFontPt + 'pt', Math.max(1, currentLineHeight), columnHpx - 3, epigraphRuler);
+      epigraphRuler.remove();
+      const capChars = epigraphColumns.reduce((m, c) => Math.max(m, c.length), 0);
+      // 只有最后一列“只剩一两个字”时才改成均分（避免出现一条窄列）；
+      // 否则按满列切，前面各列都顶到列底，末列有剩多少算多少
+      if (epigraphColumns.length > 1 && capChars > 2) {
+        const lastLen = epigraphColumns[epigraphColumns.length - 1].length;
+        if (lastLen <= 4) {
+          const nCols = epigraphColumns.length;
+          const per = Math.max(1, Math.ceil(epigraphText.length / nCols));
+          epigraphColumns = sliceColumnText(epigraphText, Math.min(per, capChars));
+        }
       }
     }
     const maxCharsEpigraph = epigraphColumns.reduce((m, c) => Math.max(m, c.length), 0);
+    syncEpigraphCharsInput(maxCharsEpigraph);
     const newColumnCount = epigraphColumns.length;
     
     if (oldEpigraphCount > 1) {
@@ -2990,6 +3160,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
           newDiv.originalText = colText;
           newDiv.style.lineHeight = currentLineHeight;
           newDiv.style.fontSize = (currentFontSize * 2 / 3) + 'pt';   // 题记字号 = 正文字号的 2/3
+          newDiv.style.fontFamily = verticalFontFamilyCss();          // 与量尺/预览同一字体
           newColumns.push(newDiv);
         }
         
@@ -3027,13 +3198,14 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         const finalEpigraphCount = parent.querySelectorAll('.vertical-paragraph.epigraph').length;
         console.log(`[DEBUG] 题记列数量变化: ${columnsToReplace.length} 列 → ${newColumns.length} 列`);
         
-        showToast(`📜 已应用题记：标题列后 ${count} 列合并为 ${newColumns.length} 列（${maxCharsEpigraph}字/列）`, 2000);
+        if (!silent) showToast(`📜 已应用题记：标题列后 ${count} 列合并为 ${newColumns.length} 列（${maxCharsEpigraph}字/列）`, 2000);
       } else {
           console.log(`[DEBUG] 题记1列，无需合并`);
              for (let i = startIndex; i <= endIndex; i++) {
               if (allParagraphs[i]) {
                 allParagraphs[i].classList.add('epigraph');
                 allParagraphs[i].style.fontSize = (currentFontSize * 2 / 3) + 'pt';
+                allParagraphs[i].style.fontFamily = verticalFontFamilyCss();
                 console.log(`[DEBUG] ✅ 段落 ${i} 已添加 epigraph 类`);
               }
             }
@@ -3122,8 +3294,9 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     let totalColumns = 0;
     let columnCount = 0;
     
-    // 获取每列最大字数（按纸张可用高度实测，随字号/行距动态变化）
+    // 正文每列最大字数（按纸张可用高度实测，随字号/行距动态变化）；「列字数」框只控制题记列
     const maxChars = getMaxCharsPerColumn(currentPaperSize, Math.max(currentLineHeight, 1.5), layoutMode);
+    syncEpigraphCharsInput();
     console.log("[DEBUG] maxChars: ", maxChars);
     
     for (let para of paragraphs) {
@@ -3192,7 +3365,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     console.log('[DEBUG] 找到 .vertical-paragraph 数量:', allParagraphs.length);
     allParagraphs.forEach(para => {
       para.style.lineHeight = currentLineHeight;
-      para.style.fontFamily = `'${currentFontFamily}', 'FZJinL-B_GBJF', '华文楷书', 'KaiTi', '宋体', serif`;
+      para.style.fontFamily = verticalFontFamilyCss();
       if (!para.classList.contains('epigraph') && !para.classList.contains('fj-line-author')) {
         para.style.fontSize = currentFontSize + 'pt';
         para.style.letterSpacing = currentLetterSpacing ? currentLetterSpacing + 'px' : '';
@@ -3712,7 +3885,6 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     if (lsPlus) lsPlus.onclick = () => applyLetterSpacing(currentLetterSpacing + 0.5);
 
     // 题记按钮
-    const applyBtn = document.getElementById('fj-apply-epigraph');
     const quick1 = document.getElementById('fj-epigraph-quick-1');
     const quick2 = document.getElementById('fj-epigraph-quick-2');
     const quick3 = document.getElementById('fj-epigraph-quick-3');
@@ -3720,7 +3892,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     const quick5 = document.getElementById('fj-epigraph-quick-5');
     const epigraphReset = document.getElementById('fj-epigraph-reset');
 
-    // 题记输入框：只改数值，点「应用」才生效
+    // 题记输入框：改完按回车应用；题记可能已被重排成不同列数，先从原文重建再套用，避免漏字
     const epigraphCountInput = document.getElementById('fj-epigraph-count');
     if (epigraphCountInput) {
       epigraphCountInput.addEventListener('focus', () => {
@@ -3729,17 +3901,60 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       epigraphCountInput.addEventListener('blur', () => {
         if (epigraphCountInput.value.trim() === '') epigraphCountInput.value = '0';
       });
+      epigraphCountInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          renderVerticalContent(window.editedText || text, false);
+          applyEpigraphFormat();
+        }
+      });
     }
-    if (applyBtn) applyBtn.addEventListener('click', applyEpigraphFormat);
     [quick1, quick2, quick3, quick4, quick5].forEach((btn, idx) => {
       if (!btn) return;
       btn.addEventListener('click', () => {
         if (!epigraphCountInput) return;
         epigraphCountInput.value = String(idx + 1);
-        // 快捷胶囊直接生效，无需再点“应用”
+        // 快捷胶囊直接生效
+        renderVerticalContent(window.editedText || text, false);
         applyEpigraphFormat();
       });
     });
+
+    // 题记列字数输入框：回车应用到左侧预览（只重排题记列）；清空后回车恢复自动实测
+    const epigraphCharsInput = document.getElementById('fj-epigraph-chars');
+    if (epigraphCharsInput) {
+      const applyEpigraphChars = () => {
+        const raw = epigraphCharsInput.value.trim();
+        const n = parseInt(raw, 10);
+        if (!raw || isNaN(n) || n < 1) {
+          userEpigraphCharsPerColumn = null;
+          showToast('题记列字数恢复自动计算', 1200);
+        } else {
+          userEpigraphCharsPerColumn = Math.max(1, Math.min(240, n));
+          showToast(`题记列字数设为 ${userEpigraphCharsPerColumn} 字/列`, 1200);
+        }
+        epigraphCharsInput.value = String(userEpigraphCharsPerColumn !== null
+          ? userEpigraphCharsPerColumn : getAutoEpigraphCharsPerColumn());
+        // 重新排版后按当前题记列数重新套用，新的列字数在 applyEpigraphFormat 里生效
+        const epgCount = getEpigraphCount();
+        if (epgCount > 0) {
+          renderVerticalContent(window.editedText || text, false);
+          applyEpigraphFormat();
+        }
+      };
+      epigraphCharsInput.addEventListener('keydown', (e) => {
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          applyEpigraphChars();
+        }
+      });
+      epigraphCharsInput.addEventListener('blur', () => {
+        // 没按回车就离开时，无条件回填当前实际采用的值，避免显示与排版不一致
+        const applied = String(userEpigraphCharsPerColumn !== null
+          ? userEpigraphCharsPerColumn : getAutoEpigraphCharsPerColumn());
+        if (epigraphCharsInput.value !== applied) epigraphCharsInput.value = applied;
+      });
+    }
 
     // 重置按钮：清除题记范围
     if (epigraphReset) {
@@ -3748,6 +3963,8 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
           epigraphCountInput.value = '0';
           epigraphCountInput.dispatchEvent(new Event('input', { bubbles: true }));
         }
+        appliedEpigraphText = '';
+        saveEpigraphCountForUrl(0);
         const verticalContentDiv = contentArea.querySelector('.vertical-content');
         if (verticalContentDiv) {
           verticalContentDiv.querySelectorAll('.vertical-paragraph').forEach(para => {
@@ -4548,6 +4765,19 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
             applyFontFamily(saved, true);
           }
         });
+
+        // 按网页地址恢复上次设置的题记列数：等其它版面设置恢复完再套用，避免被重绘覆盖
+        chrome.storage.local.get([EPIGRAPH_COUNT_BY_URL_KEY], (r) => {
+          const url = getEpigraphUrlKey();
+          const map = r && r[EPIGRAPH_COUNT_BY_URL_KEY];
+          const saved = Number(map && url && map[url]);
+          if (!saved || saved < 1 || saved > 99) return;
+          const input = document.getElementById('fj-epigraph-count');
+          if (input) input.value = String(saved);
+          // 用当前已恢复的版面重建，再静默套用题记
+          renderVerticalContent(window.editedText || text, false);
+          applyEpigraphFormat(true);
+        });
       } catch (e) {}
       // 点击字体下拉之外的任何位置都收起下拉（捕获阶段，避免被其它 handler 拦掉）
       const onDocumentDown = (ev) => {
@@ -4739,9 +4969,6 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     }
 
     // 行距按钮
-    if (!applyBtn) {
-      console.error('[ERROR] 未找到题目应用按钮');
-    }
     if (minusBtn) {
       minusBtn.onclick = () => updateLineHeight(Math.max(1.0, currentLineHeight - 0.1));
     }
@@ -4804,15 +5031,20 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         showToast(`已把 ${n} 处括号缩为小字夹注`, 1500);
       });
     }
-    // 自动分段：句末标点后断行
+    // 自动分段：句末标点后断行（已应用题记时只处理题记之后的正文）
     const autoSplitBtn = document.getElementById('fj-auto-split');
     if (autoSplitBtn) {
       autoSplitBtn.addEventListener('click', () => {
         const el = document.getElementById('fj-body-text');
         if (!el) return;
-        const res = autoSplitParagraphs(el.value);
+        const src = el.value;
+        const end = getEpigraphProtectedEnd(src);
+        // 题记段原样保留，只在正文部分断行
+        const head = end > 0 ? src.slice(0, end) : '';
+        const bodyPart = end > 0 ? src.slice(end) : src;
+        const res = autoSplitParagraphs(bodyPart);
         if (!res.added) { showToast('已经是每句一段了', 1500); return; }
-        el.value = res.text;
+        el.value = head + res.text;
         if (typeof applyBodyText === 'function') applyBodyText();
         showToast(`已分成 ${res.added} 段`, 1500);
       });
