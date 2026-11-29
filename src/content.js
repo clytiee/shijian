@@ -5576,6 +5576,20 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
 (function sjAutoPrintBoot() {
   if (!/\/print\.html$/.test(location.pathname)) return;
 
+  // 预览页里面板关掉（右上角 ✕ 或 Esc）之后这张临时标签页就没用了，顺手关掉
+  function closeTabWhenPanelGone() {
+    let appeared = false;
+    let gone = 0;
+    const timer = setInterval(() => {
+      if (document.getElementById('fj-a5-panel')) { appeared = true; gone = 0; return; }
+      if (!appeared) return;            // 面板还没渲染出来，继续等
+      if (++gone >= 2) {                // 连续两次都查不到（约 0.4 秒），认为已关闭
+        clearInterval(timer);
+        chrome.runtime.sendMessage({ type: 'sj-close-print-tab' });
+      }
+    }, 200);
+  }
+
   const run = (payload) => {
     if (!payload || !payload.text) {
       showToast('没有收到要排版的诗文', 2500);
@@ -5592,6 +5606,7 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
       return;
     }
     chrome.storage.local.remove('sjPendingPoem');
+    closeTabWhenPanelGone();
   };
 
   chrome.storage.local.get(['sjPendingPoem'], (res) => {

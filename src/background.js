@@ -190,6 +190,17 @@ chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => 
   return true;   // 异步响应，保持通道
 });
 
+// 预览页（print.html）里收起面板后，由页面请求把这张临时标签页关掉
+chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
+  if (!request || request.type !== 'sj-close-print-tab') return;
+  const tabId = sender.tab && sender.tab.id;
+  if (!tabId) { sendResponse({ success: false, error: 'no-tab' }); return; }
+  chrome.tabs.remove(tabId)
+    .then(() => sendResponse({ success: true }))
+    .catch((e) => sendResponse({ success: false, error: String((e && e.message) || e) }));
+  return true;
+});
+
 // ========== 右键菜单 ==========
 // 「智能模式」开关 + 「历史记录」子菜单（点打印/下载图片时写入的最近记录）
 const HISTORY_KEY = 'printHistory';
