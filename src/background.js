@@ -162,6 +162,34 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   }
 });
 
+// ========== 外部扩展投递诗文（如「随机诗文」）：存下来，在自己的预览页打开 ==========
+// 只有 manifest 里 externally_connectable.ids 白名单里的扩展能进这里
+chrome.runtime.onMessageExternal.addListener((request, sender, sendResponse) => {
+  if (!request || request.type !== 'print-poem') return;
+
+  const item = request.item || {};
+  const text = String(item.text || '').trim();
+  if (!text) {
+    sendResponse({ success: false, error: 'empty' });
+    return true;
+  }
+
+  const payload = {
+    title: String(item.title || '').trim(),
+    subtitle: String(item.subtitle || '').trim(),
+    text,
+    epigraph: String(item.epigraph || '').trim(),
+    ts: Date.now()
+  };
+
+  chrome.storage.local.set({ sjPendingPoem: payload }, () => {
+    chrome.tabs.create({ url: chrome.runtime.getURL('print.html') })
+      .then((t) => sendResponse({ success: true, tabId: t && t.id }))
+      .catch((e) => sendResponse({ success: false, error: String((e && e.message) || e) }));
+  });
+  return true;   // 异步响应，保持通道
+});
+
 // ========== 右键菜单 ==========
 // 「智能模式」开关 + 「历史记录」子菜单（点打印/下载图片时写入的最近记录）
 const HISTORY_KEY = 'printHistory';

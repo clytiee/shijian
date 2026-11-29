@@ -17,5 +17,8 @@
   "web_accessible_resources": [{
     "resources": ["libs/html2canvas.min.js", "fontlist.js", "fontpage.html"],
     "matches": ["<all_urls>"]
-  }]
+  }],
+  "externally_connectable": {
+    "ids": ["jahmpoccmmjacidiclhccobjbejkpbkh"]
+  }
 }

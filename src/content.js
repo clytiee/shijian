@@ -11,6 +11,7 @@ let currentHighlightedElement = null;
 // 连续采集时，正文里标记「这一行是标题 / 作者」的不可见控制符（渲染时剥掉，只留样式）
 const TITLE_LINE_MARK = '\u0001';
 const AUTHOR_LINE_MARK = '\u0002';
+const EPIGRAPH_LINE_MARK = '\u0003';   // 题记行：小字、排在标题列之后，供外部扩展投递赏析用
 
 // 连续采集（按住 Ctrl 点选多块）
 let collectedBlocks = [];        // 已采集的块文本（按点选顺序）
@@ -2842,6 +2843,40 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     schedulePreviewPages();
   }
   
+  // ========== 把逗号处断开的后半句接回当前列（竖标用） ==========
+  // 只动正文列：标题、作者、题记、空白列都不参与，避免把不同语义的列粘在一起
+  function mergeColumnsAfterComma() {
+    const content = contentArea.querySelector('.vertical-content');
+    if (!content) return 0;
+    const isPlainBodyCol = (el) => !!el
+      && el.classList.contains('vertical-paragraph')
+      && !el.classList.contains('epigraph')
+      && !el.classList.contains('fj-line-title')
+      && !el.classList.contains('fj-line-author');
+    let merged = 0;
+    let guard = 0;
+    while (guard++ < 400) {
+      const cols = [...content.querySelectorAll('.vertical-paragraph')];
+      let hit = false;
+      for (let i = 0; i < cols.length - 1; i++) {
+        const cur = cols[i];
+        const next = cols[i + 1];
+        if (!isPlainBodyCol(cur) || !isPlainBodyCol(next)) continue;
+        const tail = String(cur.textContent || '').trim();
+        const nextText = String(next.textContent || '').trim();
+        if (!nextText) continue;
+        if (!/[,，、]$/.test(tail)) continue;
+        cur.textContent = tail + nextText;
+        next.remove();
+        merged++;
+        hit = true;
+        break;
+      }
+      if (!hit) break;
+    }
+    return merged;
+  }
+
   // ========== 预览分页（与打印同一套算法） ==========
   let pagesRefreshTimer = null;
   function schedulePreviewPages() {
@@ -3316,7 +3351,18 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
           let lineMark = '';
           if (para.charAt(0) === TITLE_LINE_MARK) { lineMark = 'title'; para = para.slice(1); }
           else if (para.charAt(0) === AUTHOR_LINE_MARK) { lineMark = 'author'; para = para.slice(1); }
-          if (lineMark === 'title') {
+          else if (para.charAt(0) === EPIGRAPH_LINE_MARK) { lineMark = 'epigraph'; para = para.slice(1); }
+          if (lineMark === 'epigraph') {
+            // 题记：字号 2/3，按题记字号实测每列容量后切列
+            const epiPt = currentFontSize * 2 / 3;
+            const innerHpx = getColumnHeightPx(currentPaperSize, layoutMode);
+            const epiChars = Math.max(1, measureMaxCharsPerColumn(innerHpx, epiPt + 'pt', Math.max(1, currentLineHeight)));
+            const cols = sliceColumnText(para, epiChars);
+            columnCount = cols.length;
+            for (const colText of cols) {
+              contentHtml += `<div class="vertical-paragraph epigraph" style="font-size:${epiPt}pt;">${escapeHtml(colText)}</div>`;
+            }
+          } else if (lineMark === 'title') {
             // 标题与作者同一列：标题加粗，作者 11pt 常规紧跟（与单标题时的写法一致，不切列）
             let titlePart = para;
             let authorPart = '';
@@ -3502,7 +3548,8 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       <div style="display: flex; gap: 6px;">
         <button id="fj-body-max" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="最大化编辑">⤢</button>
         <button id="fj-auto-split" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="自动分段：句号、叹号、问号后断行（每句一列）">¶</button>
-        <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">竖排标点</button>
+        <button id="fj-merge-comma-cols" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把逗号处断开的后半句接回当前列">合</button>
+        <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">竖标</button>
         <span id="fj-bracket-seg" style="display: inline-flex; align-items: stretch; height: 22px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #fff; box-sizing: border-box;">
           <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 清：清理括号及其内容">括号 清</button>
           <button id="fj-shrink-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; border-left: 1px solid #e2e8f0; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 缩：保留括号内容，字号缩为正文一半、颜色改深蓝（古籍小字夹注）">缩</button>
@@ -5050,7 +5097,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       });
     }
 
-    // 标点替换：把正文里的标点换成竖排（古籍）用法，改完直接刷新预览
+    // 竖标：只做标点替换（书名号→「」、引号→「」『』、半角→全角）
     const verticalPunctBtn = document.getElementById('fj-vertical-punct');
     if (verticalPunctBtn) {
       verticalPunctBtn.addEventListener('click', () => {
@@ -5061,6 +5108,17 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         el.value = res.text;
         if (typeof applyBodyText === 'function') applyBodyText();
         showToast(`已替换 ${res.changed} 处标点`, 1500);
+      });
+    }
+
+    // 合逗：把逗号处断开的后半句接回当前列（不动正文文字）
+    const mergeCommaBtn = document.getElementById('fj-merge-comma-cols');
+    if (mergeCommaBtn) {
+      mergeCommaBtn.addEventListener('click', () => {
+        const merged = mergeColumnsAfterComma();
+        if (!merged) { showToast('没有找到逗号处断开的列', 1500); return; }
+        schedulePreviewPages();
+        showToast(`已接回 ${merged} 处逗号断列`, 1500);
       });
     }
   }, 100);
@@ -5470,3 +5528,33 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   return true;
 });
 
+
+// ========== 自动模式：外部扩展（如「随机诗文」）投递诗文，打开 print.html 直接进预览 ==========
+// 只在本扩展自己的 print.html 里生效；普通网页注入时路径不匹配，直接返回，原有选择流程完全不受影响
+(function sjAutoPrintBoot() {
+  if (!/\/print\.html$/.test(location.pathname)) return;
+
+  const run = (payload) => {
+    if (!payload || !payload.text) {
+      showToast('没有收到要排版的诗文', 2500);
+      return;
+    }
+    // 赏析按「题记」处理：小字、排在标题列之后、正文之前
+    const epigraph = String(payload.epigraph || '').replace(/\s*\n+\s*/g, '').trim();
+    const body = epigraph ? (EPIGRAPH_LINE_MARK + epigraph + '\n' + String(payload.text)) : String(payload.text);
+    try {
+      showA5FloatingPanel(body, String(payload.title || ''), String(payload.subtitle || ''));
+    } catch (e) {
+      console.error('[时见] 自动排版失败:', e);
+      showToast('❌ 自动排版失败', 2000);
+      return;
+    }
+    chrome.storage.local.remove('sjPendingPoem');
+  };
+
+  chrome.storage.local.get(['sjPendingPoem'], (res) => {
+    const payload = res && res.sjPendingPoem;
+    if (document.readyState === 'complete') run(payload);
+    else window.addEventListener('load', () => run(payload), { once: true });
+  });
+})();
