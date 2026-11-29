@@ -2353,8 +2353,50 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         cursor: pointer;
       }
       .fj-card button:hover { background: #eef2f7; color: #0f172a; }
+      /* 「清 / 缩」在同一个描边框里，跟旁边按钮同底色；hover 用 !important 压过按钮上的内联 transparent */
+      #fj-bracket-seg button:hover { background: #eef2f7 !important; color: #0f172a !important; }
+      /* 正文工具行：统一成边框盒，带边框的按钮与「清 / 缩」外框都是 22px 总高 */
+      #fj-body-max, #fj-auto-split, #fj-merge-comma-cols, #fj-vertical-punct, #fj-cancel-edit { box-sizing: border-box; }
       .fj-card .fj-btn-primary { background: #2c3e66; border-color: #2c3e66; color: #fff; }
       .fj-card .fj-btn-primary:hover { background: #1e2c4d; border-color: #1e2c4d; color: #fff; }
+      /* 复选框（底纹 / 版框等）：边框与输入框同色，勾选后深蓝底 + 白色对勾 */
+      .fj-card input[type="checkbox"] {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        padding: 0;
+        border: 1px solid #cbd5e1;
+        border-radius: 3px;
+        background: #fff;
+        cursor: pointer;
+        flex: 0 0 auto;
+        box-sizing: border-box;
+      }
+      .fj-card input[type="checkbox"]:checked {
+        border-color: #2c3e66;
+        background: #2c3e66 url("data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 24 24%22 fill=%22none%22 stroke=%22%23fff%22 stroke-width=%222.5%22 stroke-linecap=%22round%22%3E%3Cpath d=%22M20 6 9 17l-5-5%22/%3E%3C/svg%3E") center/10px 10px no-repeat;
+      }
+      /* 单选框（方向 竖向/横向）：边框与输入框同色，选中后深蓝实心圆 */
+      .fj-card input[type="radio"] {
+        appearance: none;
+        -webkit-appearance: none;
+        width: 14px;
+        height: 14px;
+        margin: 0;
+        padding: 0;
+        border: 1px solid #cbd5e1;
+        border-radius: 50%;
+        background: #fff;
+        cursor: pointer;
+        flex: 0 0 auto;
+        box-sizing: border-box;
+      }
+      .fj-card input[type="radio"]:checked {
+        border-color: #2c3e66;
+        background: #fff radial-gradient(circle, #2c3e66 0 3.8px, transparent 3.9px);
+      }
       .fj-card input[type="number"],
       .fj-card select {
         height: 26px;
@@ -2545,9 +2587,9 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
   epigraphToolbar.innerHTML = `
     <div style="display: flex; align-items: center; gap: 6px; width: 100%; flex-wrap: nowrap; white-space: nowrap;">
       <span style="font-size: 12px; color: #475569; flex-shrink: 0;">题记</span>
-      <input id="fj-epigraph-count" type="text" inputmode="numeric" value="0" title="标题列后的题记列数，改完按回车应用" style="width:30px; height:20px; font-size:11px; padding:0 4px; text-align:center; flex-shrink:0;">
+      <input id="fj-epigraph-count" type="text" inputmode="numeric" value="0" title="标题列后的题记列数，改完按回车应用" style="width:34px; height:26px; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:6px; background:#fff; color:#334155; font-size:12px; padding:0 6px; text-align:center; flex-shrink:0;">
       <span style="font-size: 12px; color: #475569; flex-shrink: 0;">列字数</span>
-      <input id="fj-epigraph-chars" type="text" inputmode="numeric" value="0" title="题记每列字数：系统按纸张/字号/行距实测，改完按回车应用；清空后回车恢复自动" style="width: 38px; height: 20px; font-size: 11px; padding: 0 4px; text-align: center; flex-shrink: 0;">
+      <input id="fj-epigraph-chars" type="text" inputmode="numeric" value="0" title="题记每列字数：系统按纸张/字号/行距实测，改完按回车应用；清空后回车恢复自动" style="width:46px; height:26px; box-sizing:border-box; border:1px solid #cbd5e1; border-radius:6px; background:#fff; color:#334155; font-size:12px; padding:0 6px; text-align:center; flex-shrink:0;">
       <div class="fj-pill fj-pill-sm" title="标题列后的题记列数（点击立即生效）" style="margin-left: auto; flex-shrink: 0;">
         <button id="fj-epigraph-quick-1">1</button>
         <button id="fj-epigraph-quick-2">2</button>
@@ -3550,8 +3592,8 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         <button id="fj-auto-split" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="自动分段：句号、叹号、问号后断行（每句一列）">¶</button>
         <button id="fj-merge-comma-cols" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把逗号处断开的后半句接回当前列">合</button>
         <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">竖标</button>
-        <span id="fj-bracket-seg" style="display: inline-flex; align-items: stretch; height: 22px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #fff; box-sizing: border-box;">
-          <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 清：清理括号及其内容">括号 清</button>
+        <span id="fj-bracket-seg" style="display: inline-flex; align-items: stretch; height: 22px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #f8fafc; box-sizing: border-box;">
+          <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="清：清理括号及其内容">清</button>
           <button id="fj-shrink-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; border-left: 1px solid #e2e8f0; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 缩：保留括号内容，字号缩为正文一半、颜色改深蓝（古籍小字夹注）">缩</button>
         </span>
         <button id="fj-cancel-edit" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;">还原</button>
