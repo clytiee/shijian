@@ -10,3 +10,14 @@
 
 【旧：无板框，字体较小时】
 <img width="1000" height="660" alt="image" src="https://github.com/user-attachments/assets/12aa947c-7a96-4da9-9591-744afde1d72e" />
+
+# 使用要点
+在古文岛使用时，推荐开启“智能模式”，如下图：
+
+<img width="266" height="433" alt="image" src="https://github.com/user-attachments/assets/eec1d845-f3e6-48c9-b636-218e539e8a31" />
+
+# 使用演示
+- 右键点击插件图标可切换智能模式
+- 左键点击插件图标进入拾取模式，移动光标选择要打印的诗文，点击确认选中
+
+https://github.com/user-attachments/assets/6a8d9986-d9be-4b81-a3e1-27a1fb8416f0
