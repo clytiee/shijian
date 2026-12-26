@@ -1269,11 +1269,9 @@ function buildPageFrame(colsOfPage, innerHmm, marginMm, pageNo, pageWmm, colWmmO
   // 版框横向满版心，界行按新的等宽列距画，不留窄列
   const overrideWmm = Number(colWmmOverride) || 0;
   const innerWpx = pageWpx - marginLPx - marginRPx;
-  const gapPx = FRAME_GAP_MM * PX_PER_MM;
   const slotsOfFull = Math.max(1, Math.round(Number(slotCount) || colsOfPage.length));
   const fullMode = overrideWmm > 0 && colsOfPage.length > 0;
   let frameWpx = 0;
-  let fullPitchPx = 0;
   let blankCols = 0;
   let pitchPx = 0;
 
@@ -1281,8 +1279,8 @@ function buildPageFrame(colsOfPage, innerHmm, marginMm, pageNo, pageWmm, colWmmO
     // 版框左右各外扩 padX，两侧对称；不能再减 ruleShiftPx，否则左边缘内缩，
     // 内侧细线会压到最左（最后一）列上，看起来就是最后一列变窄
     frameWpx = innerWpx + padXPx * 2;
-    // 列距 = (版心宽 + 列间距) / 总列数：这样 slots 列正好充满版心，左边缘与框内线齐
-    fullPitchPx = (innerWpx + gapPx) / slotsOfFull;
+    // 满页时列间不用 gap，整列宽就等于格子宽：版心宽 / 总列数。
+    // 这样首列右缘、末列左缘正好与框内线齐，界行按实际列宽逐条落在列边界上
   } else {
     // 每列的列距（列宽 + 界行间距，px）：优先用本页相邻两列的实测右偏移差
     const colPitchPx = Math.round(last.widthPx + FRAME_GAP_MM * PX_PER_MM);
@@ -1303,16 +1301,19 @@ function buildPageFrame(colsOfPage, innerHmm, marginMm, pageNo, pageWmm, colWmmO
   // 界行位置（相对版框右缘的 px），两种模式各自算出后再统一画
   const ruleXs = [];
   if (showFrame) {
-    const pushRule = (xpx) => {
-      const xLeft = frameWpx - 2 - xpx;
+    // edgePx：界行相对版框右缘额外内缩；满页时传 0，让界行精确落在列边界上，
+    // 不再像以前那样整体左偏 2px（列间没有 gap 后，2px 的偏差直接看得出来）
+    const pushRule = (xpx, edgePx = 2) => {
+      const xLeft = frameWpx - edgePx - xpx;
       // 界行只在内线之内，不越出双线框内线
       if (xLeft > FRAME_INNER_INSET_PX + 0.5) ruleXs.push(xLeft);
     };
     if (fullMode) {
-      // 按新的等宽列距逐条画：第 i 条界行在 (i 列距 − 半列距) 处；总列数含空白列。
-      // 这里不再减 ruleShiftPx：上面 frameWpx 也去掉了这个偏移，两处同步才不会让界行整体右移
+      // 满页时列间无 gap，格子边界就是列边界：第 i 条界行在 padX + i × 格宽处，
+      // 格宽直接用实际列宽（mm 换算），避免按取整后的版心宽算出的累积误差
+      const colWpx = Number(colWmmOverride) * PX_PER_MM;
       for (let i = 1; i < slotsOfFull; i++) {
-        pushRule(Math.round(padXPx + i * fullPitchPx - gapPx / 2));
+        pushRule(innerWpx + padXPx - i * colWpx, 0);
       }
     } else {
       const xOfRule = (col) => Math.round((col.rightMm + col.widthPx / PX_PER_MM + FRAME_GAP_MM / 2 + padX) * PX_PER_MM) - ruleShiftPx;
@@ -3022,6 +3023,29 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     });
   }
 
+  // 满页时列被拉宽，竖排文字在列里天然靠右，多出的宽度全落在列左边。
+  // 用列宽差估算会因「度量用的字体 ≠ 实际排版的字体」而偏，所以这里按渲染后的真实文字范围量：
+  // 比较文字左右两侧与列边的间隙，差值的一半补成对应一侧的 padding，让文字在列内左右等距。
+  function syncColumnTextCentering() {
+    if (!pagesWrap || !currentFrameFullPage) return;
+    pagesWrap.querySelectorAll('.vcol').forEach((col) => {
+      col.style.boxSizing = '';
+      col.style.paddingLeft = '';
+      col.style.paddingRight = '';
+      if (!col.firstChild) return;
+      const range = document.createRange();
+      range.selectNodeContents(col);
+      const tr = range.getBoundingClientRect();
+      const cr = col.getBoundingClientRect();
+      if (!tr.width || !cr.width) return;
+      const d = ((tr.left - cr.left) - (cr.right - tr.right)) / 2;   // >0：左侧空更多，字偏右
+      if (Math.abs(d) < 0.5) return;
+      col.style.boxSizing = 'border-box';
+      if (d > 0) col.style.paddingRight = d.toFixed(1) + 'px';
+      else col.style.paddingLeft = (-d).toFixed(1) + 'px';
+    });
+  }
+
   // 第一页列序号：画在版框外框线上方（页边距里），按实际渲染列的位置对齐；右起第 1 列不标号，第 2 列起标 1、2、3…
   function renderColumnNumbers() {
     const pageEl = pagesWrap.querySelector('.fj-page[data-page="1"]');
@@ -3077,18 +3101,26 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         slots = pitchMm > 0 ? Math.floor((availWmm + 2.6) / pitchMm) : 0;
         slots = Math.max(slots, colsOfPage.length, 1);
       }
-      const effWmm = currentFrameFullPage ? (availWmm - 2.6 * (slots - 1)) / slots : 0;
-      const colsHtml = colsOfPage.map((col) => `
-        <div class="vcol${col.isEpigraph ? ' fj-epi-col' : ''}" style="width:${(effWmm > 0 ? effWmm : col.widthPx / PX_PER_MM).toFixed(2)}mm;font-size:${col.fontSize};line-height:${col.lineHeight};font-weight:${col.fontWeight};letter-spacing:${col.letterSpacing || 'normal'};color:${col.color || '#1e293b'};font-family:${verticalFontFamilyCss()};">${col.html}</div>
-      `).join('');
-      const frameHtml = buildPageFrame(colsOfPage, bandHmm, MARGIN_MM, pageIndex + 1, pageWmm, effWmm, slots);
-      return `<div class="fj-page" data-page="${pageIndex + 1}" style="width:${pageWmm}mm;height:${pageHmm}mm;padding:${MARGIN_MM + framePadY}mm ${pm.right}mm ${MARGIN_MM + framePadY}mm ${pm.left}mm;justify-content:${currentVerticalCenter ? 'center' : 'flex-start'};${currentAntiquePaper ? antiquePaperBackground() : ''}"><div class="fj-cols">${colsHtml}</div>${frameHtml}</div>`;
+      // 满页：列数仍按本页容量（能放几列就是几列），剩余宽度均分给这些列。
+      // 列间不用 gap，整列宽 = 版心宽 / 容量列数，列与格子一一对应，
+      // 首列右缘、末列左缘与框内线齐；本页文字不足容量时多余格子留空、文字靠右
+      const effWmm = currentFrameFullPage ? availWmm / slots : 0;
+      const frameSlots = slots;
+      const colsHtml = colsOfPage.map((col) => {
+        const wmm = effWmm > 0 ? effWmm : col.widthPx / PX_PER_MM;
+        return `
+        <div class="vcol${col.isEpigraph ? ' fj-epi-col' : ''}" style="width:${wmm.toFixed(2)}mm;font-size:${col.fontSize};line-height:${col.lineHeight};font-weight:${col.fontWeight};letter-spacing:${col.letterSpacing || 'normal'};color:${col.color || '#1e293b'};font-family:${verticalFontFamilyCss()};">${col.html}</div>
+      `;
+      }).join('');
+      const frameHtml = buildPageFrame(colsOfPage, bandHmm, MARGIN_MM, pageIndex + 1, pageWmm, effWmm, frameSlots);
+      return `<div class="fj-page" data-page="${pageIndex + 1}" style="width:${pageWmm}mm;height:${pageHmm}mm;padding:${MARGIN_MM + framePadY}mm ${pm.right}mm ${MARGIN_MM + framePadY}mm ${pm.left}mm;justify-content:${currentVerticalCenter ? 'center' : 'flex-start'};${currentAntiquePaper ? antiquePaperBackground() : ''}"><div class="fj-cols"${effWmm > 0 ? ' style="gap:0;"' : ''}>${colsHtml}</div>${frameHtml}</div>`;
     }).join('');
     // 渲染完立即按真实位置校正框的上下边界（预览、打印、导图都吃这套内联样式）
     syncFrameGeometry();
+    syncColumnTextCentering();
     renderColumnNumbers();
     // 字体/排版可能晚一帧才稳定，再校一次
-    requestAnimationFrame(() => { syncFrameGeometry(); renderColumnNumbers(); });
+    requestAnimationFrame(() => { syncFrameGeometry(); syncColumnTextCentering(); renderColumnNumbers(); });
   }
 
   // 题记列号从“标题/作者列”之后开始计数
