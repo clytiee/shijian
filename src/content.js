@@ -451,14 +451,23 @@ const BR_CLOSE = '）)】]｝}〕〗〉';
 
 function sliceColumnTextByShrinkUnits(text, maxChars) {
   const cols = [];
+  const chars = Array.from(String(text || ''));
   let cur = '';
   let acc = 0;
   let depth = 0;
-  for (const ch of text) {
+  for (let i = 0; i < chars.length; i++) {
+    const ch = chars[i];
     let w = 1;
     if (BR_OPEN.indexOf(ch) !== -1) { depth++; w = 0.5; }
     else if (BR_CLOSE.indexOf(ch) !== -1) { w = depth > 0 ? 0.5 : 1; if (depth > 0) depth--; }
     else if (depth > 0) w = 0.5;
+    // 避头（与 sliceColumnText 一致）：逗号、句号等不能落在列首，
+    // 宁可让本列多占一点，也把它留在本列末
+    if (cur && acc + w > maxChars && COLUMN_PUNCT.indexOf(ch) !== -1) {
+      cur += ch;
+      acc += w;
+      continue;
+    }
     if (cur && acc + w > maxChars) { cols.push(cur); cur = ''; acc = 0; }
     cur += ch;
     acc += w;
