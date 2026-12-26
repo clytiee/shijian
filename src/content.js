@@ -3712,7 +3712,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
   const bodyTextarea = document.createElement('textarea');
   bodyTextarea.id = 'fj-body-text';
   bodyTextarea.value = initialBodyText;
-  bodyTextarea.style.cssText = `box-sizing: border-box; display: block; width: 100%; flex: 0 0 auto; min-height: 80px; height: 80px; max-height: 100%; margin: 0; padding: 10px; font-family: monospace; font-size: 12px; line-height: 1.6; border: 1px solid #cbd5e1; border-radius: 8px; resize: none; background: #f8fafc; color: #1e293b; overflow-y: hidden;`;
+  bodyTextarea.style.cssText = `box-sizing: border-box; display: block; width: 100%; flex: 0 0 auto; min-height: 80px; margin: 0; padding: 10px; font-family: monospace; font-size: 12px; line-height: 1.6; border: 1px solid #cbd5e1; border-radius: 8px; resize: none; background: #f8fafc; color: #1e293b; overflow-y: auto;`;
 
   editSection.appendChild(editHeader);
   editSection.appendChild(bodyTextarea);
@@ -3750,7 +3750,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     if (e.ctrlKey && e.key === 'Enter') applyBodyText();
   });
 
-  // 编辑框高度随内容自适应，但不超过右栏剩余高度
+  // 编辑框高度：以右栏剩余高度为下限撑满，内容更多时再随内容增高
   function autoResizeBody() {
     if (bodyMaximized) return;
     if (!sidebar.clientHeight) return;
@@ -3761,11 +3761,13 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     const count = sidebar.children.length;
     const gaps = 10 * (count - 1);
     const availCard = sidebar.clientHeight - used - gaps - 24;
-    const maxH = Math.max(80, availCard - editHeader.offsetHeight - 6 - 20);
+    // 右栏剩余空间：撑满它
+    const fillH = Math.max(80, availCard - editHeader.offsetHeight - 6 - 20);
     bodyTextarea.style.height = 'auto';
     const need = bodyTextarea.scrollHeight + 2;
-    bodyTextarea.style.height = Math.min(need, maxH) + 'px';
-    bodyTextarea.style.overflowY = need > maxH ? 'auto' : 'hidden';
+    const h = Math.max(fillH, need);
+    bodyTextarea.style.height = h + 'px';
+    bodyTextarea.style.overflowY = need > h + 1 ? 'auto' : 'hidden';
   }
   bodyTextarea.addEventListener('input', autoResizeBody);
   window.addEventListener('resize', autoResizeBody);
@@ -3784,7 +3786,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       if (bodyMaxBtn) { bodyMaxBtn.textContent = '⤡'; bodyMaxBtn.title = '还原窗口'; }
     } else {
       editSection.style.cssText = editSection.dataset.prevCss || '';
-      bodyTextarea.style.cssText = `box-sizing: border-box; display: block; width: 100%; flex: 0 0 auto; min-height: 80px; height: 80px; max-height: 100%; margin: 0; padding: 10px; font-family: monospace; font-size: 12px; line-height: 1.6; border: 1px solid #cbd5e1; border-radius: 8px; resize: none; background: #f8fafc; color: #1e293b; overflow-y: hidden;`;
+      bodyTextarea.style.cssText = `box-sizing: border-box; display: block; width: 100%; flex: 0 0 auto; min-height: 80px; margin: 0; padding: 10px; font-family: monospace; font-size: 12px; line-height: 1.6; border: 1px solid #cbd5e1; border-radius: 8px; resize: none; background: #f8fafc; color: #1e293b; overflow-y: auto;`;
       if (bodyMaxBtn) { bodyMaxBtn.textContent = '⤢'; bodyMaxBtn.title = '最大化编辑'; }
       autoResizeBody();
     }
