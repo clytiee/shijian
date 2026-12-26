@@ -537,9 +537,12 @@ async function printImage(panelElement, contentElement, titleValue) {
     // 只追加“打印窗口独有”的少量规则：纸张声明、分页、屏幕预览外观
     const printOnlyCss = `
       @page { size: ${pageWmm}mm ${pageHmm}mm; margin: 0; }
+      /* 强制浅色语义：避免系统/浏览器深色模式（自动深色）把 #000 反转成灰 */
+      html, body { color-scheme: light only; forced-color-adjust: none; }
       html, body { margin: 0; padding: 0; background: #fff; }
       body {
         background: #fff;
+        color: #000;
         font-family: '${currentFontFamily}', 'FZJinL-B_GBJF', '华文楷书', 'KaiTi', '宋体', serif;
         -webkit-print-color-adjust: exact;
         print-color-adjust: exact;
@@ -561,6 +564,7 @@ async function printImage(panelElement, contentElement, titleValue) {
       <head>
         <title>${escapeHtml(titleValue)} - 元素图文·时见</title>
         <meta charset="UTF-8">
+        <meta name="color-scheme" content="light only">
         <style>
           ${animCss}
           ${printOnlyCss}
@@ -2356,7 +2360,7 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
       /* 「清 / 缩」在同一个描边框里，跟旁边按钮同底色；hover 用 !important 压过按钮上的内联 transparent */
       #fj-bracket-seg button:hover { background: #eef2f7 !important; color: #0f172a !important; }
       /* 正文工具行：统一成边框盒，带边框的按钮与「清 / 缩」外框都是 22px 总高 */
-      #fj-body-max, #fj-auto-split, #fj-merge-comma-cols, #fj-simplify-cols, #fj-vertical-punct, #fj-cancel-edit { box-sizing: border-box; }
+      #fj-body-max, #fj-auto-split, #fj-merge-comma-cols, #fj-simplify-cols, #fj-merge-level-cols, #fj-vertical-punct, #fj-cancel-edit { box-sizing: border-box; }
       .fj-card .fj-btn-primary { background: #2c3e66; border-color: #2c3e66; color: #fff; }
       .fj-card .fj-btn-primary:hover { background: #1e2c4d; border-color: #1e2c4d; color: #fff; }
       /* 复选框（底纹 / 版框等）：边框与输入框同色，勾选后深蓝底 + 白色对勾 */
@@ -2960,6 +2964,30 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     });
     flush();
     return { text: out.join('\n'), merged, blanks };
+  }
+
+  // ========== 并：把相邻 n 列并成 1 列（「并」）==========
+  // n 从 2 开始，每点一次加一；空白行、标题/作者/题记行都当边界，不跨越
+  function mergeColumnsByLevel(text, n) {
+    const lines = String(text || '').split('\n');
+    const out = [];
+    let buf = [];
+    let groups = 0;
+    const flush = () => { if (buf.length > 1) groups++; if (buf.length) { out.push(buf.join('')); buf = []; } };
+    lines.forEach((line) => {
+      const mark = line.charAt(0);
+      if (mark === TITLE_LINE_MARK || mark === AUTHOR_LINE_MARK || mark === EPIGRAPH_LINE_MARK) {
+        flush();
+        out.push(line);
+        return;
+      }
+      const t = line.trim();
+      if (!t) { flush(); out.push(line); return; }
+      buf.push(t);
+      if (buf.length >= n) flush();
+    });
+    flush();
+    return { text: out.join('\n'), groups };
   }
 
   // ========== 预览分页（与打印同一套算法） ==========
@@ -3635,12 +3663,13 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         <button id="fj-auto-split" style="height: 22px; width: 22px; padding: 0; font-size: 12px; line-height: 1;" title="自动分段：句号、叹号、问号后断行（每句一列）">¶</button>
         <button id="fj-merge-comma-cols" style="height: 22px; width: 22px; padding: 0; font-size: 11px; line-height: 1;" title="把逗号处断开的后半句接回当前列">，</button>
         <button id="fj-simplify-cols" style="height: 22px; width: 22px; padding: 0; font-size: 11px; line-height: 1;" title="把各列合并成一列；空列删除，但空列之后的列不并入前面的列">。</button>
-        <button id="fj-vertical-punct" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">标</button>
+        <button id="fj-merge-level-cols" style="height: 22px; width: 22px; padding: 0; font-size: 11px; line-height: 1;" title="并：把相邻的列并成一列。点一次每 2 列并 1，再点每 3 列并 1，以此类推">并</button>
+        <button id="fj-vertical-punct" style="height: 22px; padding: 0 5px; font-size: 11px; line-height: 1;" title="把标点换成竖排（古籍）用法：书名号→「」、引号→「」『』、半角→全角">标</button>
         <span id="fj-bracket-seg" style="display: inline-flex; align-items: stretch; height: 22px; border: 1px solid #cbd5e1; border-radius: 6px; overflow: hidden; background: #f8fafc; box-sizing: border-box;">
           <button id="fj-clean-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="删：清理括号及其内容">删</button>
           <button id="fj-shrink-brackets" style="height: 100%; padding: 0 9px; margin: 0; font-size: 11px; line-height: 1; border: none; border-left: 1px solid #e2e8f0; background: transparent; border-radius: 0; cursor: pointer; color: #334155;" title="括号 · 缩：保留括号内容，字号缩为正文一半、颜色改深蓝（古籍小字夹注）">缩</button>
         </span>
-        <button id="fj-cancel-edit" style="height: 22px; padding: 0 8px; font-size: 11px; line-height: 1;">还原</button>
+        <button id="fj-cancel-edit" style="height: 22px; width: 22px; padding: 0; display: inline-flex; align-items: center; justify-content: center; font-size: 11px; line-height: 1; color: #334155;" title="还原：恢复为打开时的正文"><svg xmlns="http://www.w3.org/2000/svg" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 9-9 9.75 9.75 0 0 0-6.74 2.74L3 8"/><path d="M3 3v5h5"/></svg></button>
       </div>
     </div>
     <div style="display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-top: 6px;">
@@ -5201,6 +5230,34 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
         if (res.merged) parts.push(`合并 ${res.merged} 列`);
         if (res.blanks) parts.push(`删除 ${res.blanks} 个空列`);
         showToast(`已${parts.join('，')}`, 1500);
+      });
+    }
+
+    // 并：把相邻 n 列并成 1 列，n 从 2 起每点一次加一
+    const mergeLevelBtn = document.getElementById('fj-merge-level-cols');
+    if (mergeLevelBtn) {
+      let mergeBase = '';      // 第一次点「并」之前的原文，每次点击都从它重新按 n 合并
+      let mergeLast = '';      // 上一次「并」得到的结果，用来判断用户是否又改过正文
+      let mergeLevel = 0;
+      mergeLevelBtn.addEventListener('click', () => {
+        const el = document.getElementById('fj-body-text');
+        if (!el) return;
+        const src = el.value;
+        // 正文被改过（含还原、应用、其他按钮）→ 以当前文本为新基准重新从 2 列开始
+        if (src !== mergeLast) { mergeBase = src; mergeLevel = 0; }
+        mergeLevel++;
+        const n = mergeLevel + 1;
+        const res = mergeColumnsByLevel(mergeBase, n);
+        if (!res.groups) {
+          if (n <= 3) { showToast('正文没有可并的相邻列', 1500); return; }
+          mergeLevel--;
+          showToast('已经并成一列了', 1500);
+          return;
+        }
+        el.value = res.text;
+        mergeLast = res.text;
+        if (typeof applyBodyText === 'function') applyBodyText();
+        showToast(`已把每 ${n} 列并成 1 列`, 1500);
       });
     }
 
