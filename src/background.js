@@ -220,12 +220,19 @@ async function rebuildMenus() {
   });
   const sync = await getSync('smartMode');
   const smart = !!sync.smartMode;
+  const syncBlank = await getSync('collectBlankLine');
+  const blankLine = !!syncBlank.collectBlankLine;
   // create 都带上回调：并发/残留导致的 lastError 不留到控制台
   const create = (opt) => chrome.contextMenus.create(opt, () => { void chrome.runtime.lastError; });
 
   create({
     id: 'toggle-smart-mode',
     title: smart ? '✓ 智能模式（已开启）' : '智能模式（已关闭）',
+    contexts: ['action']
+  });
+  create({
+    id: 'toggle-collect-blankline',
+    title: blankLine ? '✓ 连选块之间加空行（已开启）' : '连选块之间加空行（已关闭）',
     contexts: ['action']
   });
 
@@ -416,6 +423,20 @@ chrome.contextMenus.onClicked.addListener((info, tab) => {
   if (typeof info.menuItemId === 'string' && info.menuItemId.indexOf('hist-') === 0) {
     const idx = parseInt(info.menuItemId.slice(5), 10);
     if (!isNaN(idx)) openHistoryItem(idx, tab);
+    return;
+  }
+  if (info.menuItemId === 'toggle-collect-blankline') {
+    chrome.storage.sync.get(['collectBlankLine'], (result) => {
+      const newState = !result.collectBlankLine;
+      chrome.storage.sync.set({ collectBlankLine: newState });
+      scheduleRebuildMenus();
+      chrome.tabs.sendMessage(tab.id, {
+        action: 'SHOW_TOAST',
+        message: newState
+          ? '↵ 连选块之间加空行（竖排里多一列空白）'
+          : '连选块之间不加空行'
+      }).catch(() => {});
+    });
     return;
   }
   if (info.menuItemId !== 'toggle-smart-mode') return;

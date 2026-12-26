@@ -201,6 +201,31 @@ function openPanelFromText(extractedText) {
 }
 
 // ========== 连续采集：按住 Ctrl 点选多块，松开 Ctrl 提示确认 ==========
+// 连选块之间是否加空行（竖排里表现为多一列空白）；与右键菜单共用 storage.sync 的 collectBlankLine
+let collectBlankLine = false;
+try {
+  chrome.storage.sync.get(['collectBlankLine'], (r) => {
+    collectBlankLine = !!((r || {}).collectBlankLine);
+    syncCollectBlankBtn();
+  });
+} catch (e) {}
+try {
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'sync' || !changes.collectBlankLine) return;
+    collectBlankLine = !!changes.collectBlankLine.newValue;
+    syncCollectBlankBtn();
+  });
+} catch (e) {}
+
+function syncCollectBlankBtn() {
+  const btn = collectBar && collectBar.querySelector('#fj-collect-blankline');
+  if (!btn) return;
+  btn.style.borderColor = collectBlankLine ? '#10b981' : '#475569';
+  btn.style.background = collectBlankLine ? 'rgba(16,185,129,.22)' : 'transparent';
+  btn.style.color = collectBlankLine ? '#a7f3d0' : '#cbd5e1';
+  btn.setAttribute('aria-pressed', collectBlankLine ? 'true' : 'false');
+}
+
 function addCollectedBlock(el, txt) {
   // 已采集过：再点一次＝取消采集这一块
   const existIdx = collectedEls.indexOf(el);
@@ -237,6 +262,19 @@ function ensureCollectBar() {
   cancel.id = 'fj-collect-cancel';
   cancel.textContent = '取消';
   cancel.style.cssText = 'height:26px;padding:0 12px;border:1px solid #475569;border-radius:20px;background:transparent;color:#cbd5e1;font-size:13px;cursor:pointer;';
+  // 「空行」开关：连选块之间加空行（竖排里即多一列空白），当场可切，写回同一存储键
+  const blankBtn = document.createElement('button');
+  blankBtn.id = 'fj-collect-blankline';
+  blankBtn.textContent = '空行';
+  blankBtn.title = '连选块之间加空行（竖排里表现为多一列空白）';
+  blankBtn.style.cssText = 'height:26px;padding:0 10px;border:1px solid #475569;border-radius:20px;background:transparent;color:#cbd5e1;font-size:12px;line-height:1;cursor:pointer;';
+  blankBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    collectBlankLine = !collectBlankLine;
+    try { chrome.storage.sync.set({ collectBlankLine }); } catch (err) {}
+    syncCollectBlankBtn();
+  });
   ok.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); finishCollect(); });
   cancel.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); keepCollecting(); });
   // 气泡阶段拦截即可（不要用捕获阶段，捕获阶段 stopPropagation 会拦住条内按钮自己的 click）
@@ -244,9 +282,11 @@ function ensureCollectBar() {
     collectBar.addEventListener(t, (e) => e.stopPropagation());
   });
   collectBar.appendChild(label);
+  collectBar.appendChild(blankBtn);
   collectBar.appendChild(ok);
   collectBar.appendChild(cancel);
   document.body.appendChild(collectBar);
+  syncCollectBlankBtn();
   return collectBar;
 }
 
@@ -297,8 +337,8 @@ function finishCollect() {
   chrome.storage.sync.get(['smartMode'], (result) => {
     const smartMode = result.smartMode || false;
     if (!smartMode) {
-      savePrintHistory('extract', { title: savedSelectedText, author: savedSubtitleText, text: blocks.join('\n') });
-      showA5FloatingPanel(blocks.join('\n'), savedSelectedText, savedSubtitleText);
+      savePrintHistory('extract', { title: savedSelectedText, author: savedSubtitleText, text: blocks.join(collectBlankLine ? '\n\n' : '\n') });
+      showA5FloatingPanel(blocks.join(collectBlankLine ? '\n\n' : '\n'), savedSelectedText, savedSubtitleText);
       cancelMode();
       return;
     }
@@ -312,7 +352,7 @@ function finishCollect() {
     const lines = [];
     const titles = [];
     const authors = [];
-    blocks.forEach((b) => {
+    blocks.forEach((b, bi) => {
       const p = parseSmartBlock(b);
       if (p.title) titles.push(p.title);
       authors.push(p.subtitle || '');
@@ -321,6 +361,8 @@ function finishCollect() {
       else if (p.title) lines.push(TITLE_LINE_MARK + p.title);
       else if (p.subtitle) lines.push(AUTHOR_LINE_MARK + p.subtitle);
       if (p.body) lines.push(p.body);
+      // 块之间留一空行（竖排里就是一列空白），最后一块后面不加
+      if (collectBlankLine && bi < blocks.length - 1) lines.push('');
     });
     // 标题框放各块标题（；分隔），作者框放「全同则直用 / 不同则第一个＋等」
     const titleVal = titles.join('；');
@@ -3750,7 +3792,8 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     if (e.ctrlKey && e.key === 'Enter') applyBodyText();
   });
 
-  // 编辑框高度：以右栏剩余高度为下限撑满，内容更多时再随内容增高
+  // 编辑框高度：撑满右栏剩余空间，内容更长时在框内滚动（不再跟着内容无限增高，
+  // 否则框会超出右栏、光标落在框里时滚轮没有可滚动的容器，看起来滚不动）
   function autoResizeBody() {
     if (bodyMaximized) return;
     if (!sidebar.clientHeight) return;
@@ -3761,13 +3804,10 @@ function showA5FloatingPanel(text, selectedTitle = '', selectedSubtitle = '') {
     const count = sidebar.children.length;
     const gaps = 10 * (count - 1);
     const availCard = sidebar.clientHeight - used - gaps - 24;
-    // 右栏剩余空间：撑满它
+    // 右栏剩余空间：撑满它，且不小于 80px
     const fillH = Math.max(80, availCard - editHeader.offsetHeight - 6 - 20);
-    bodyTextarea.style.height = 'auto';
-    const need = bodyTextarea.scrollHeight + 2;
-    const h = Math.max(fillH, need);
-    bodyTextarea.style.height = h + 'px';
-    bodyTextarea.style.overflowY = need > h + 1 ? 'auto' : 'hidden';
+    bodyTextarea.style.height = fillH + 'px';
+    bodyTextarea.style.overflowY = 'auto';
   }
   bodyTextarea.addEventListener('input', autoResizeBody);
   window.addEventListener('resize', autoResizeBody);
