@@ -1,3 +1,28 @@
+// 连续采集跨页续采：content script 也要能读写 storage.session，否则读不到采集会话
+try { chrome.storage.session.setAccessLevel({ accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' }); } catch (e) {}
+
+// 采集会话打开时临时注册 content.js，让翻页后的新页面自己挂上并恢复已选；
+// 会话结束（确认/取消/Esc）就注销，不留长期注入
+const COLLECT_SCRIPT_ID = 'fj-collect-resume';
+async function registerCollectResume() {
+  try {
+    const list = await chrome.scripting.getRegisteredContentScripts({ ids: [COLLECT_SCRIPT_ID] });
+    if (list && list.length) return;
+    await chrome.scripting.registerContentScripts([{
+      id: COLLECT_SCRIPT_ID,
+      matches: ['http://*/*', 'https://*/*'],
+      js: ['content.js'],
+      runAt: 'document_idle',
+      persistAcrossSessions: false
+    }]);
+  } catch (e) {
+    console.warn('[Background] 注册续采脚本失败:', e);
+  }
+}
+async function unregisterCollectResume() {
+  try { await chrome.scripting.unregisterContentScripts({ ids: [COLLECT_SCRIPT_ID] }); } catch (e) {}
+}
+
 // 点击插件图标时获取选中的文字并激活选择模式
 chrome.action.onClicked.addListener(async (tab) => {
   console.log('[Background] 插件图标被点击');
@@ -51,6 +76,17 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
   // 记录最近一个普通网页标签页，供历史页「在网页中重开预览」用
   if (sender && sender.tab && sender.tab.id && sender.tab.url && !sender.tab.url.startsWith('chrome-extension://')) {
     rememberContentTab(sender.tab.id);
+  }
+
+  if (request.action === 'COLLECT_SESSION_OPEN') {
+    registerCollectResume();
+    sendResponse({ success: true });
+    return true;
+  }
+  if (request.action === 'COLLECT_SESSION_CLOSE') {
+    unregisterCollectResume();
+    sendResponse({ success: true });
+    return true;
   }
 
   if (request.action === 'CAPTURE_PANEL') {

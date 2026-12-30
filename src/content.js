@@ -101,7 +101,7 @@ function clearHighlight() {
 }
 
 function onMouseOver(event) {
-  if (!isSelectionMode) return;
+  if (!isSelectionMode || collectPaused) return;
   if (collectBar && collectBar.contains(event.target)) { clearHighlight(); return; }  // 采集条不算可采元素
   
   let target = event.target;
@@ -127,9 +127,14 @@ function onMouseOut(event) {
 }
 
 
+// 采集暂停：暂停后网页点击恢复原样（可以正常翻页、展开），点「继续」再接着选
+let collectPaused = false;
+
 function onClickHandler(event) {
   if (!isSelectionMode) return;
+  if (collectPaused) return;                                     // 暂停中：一切点击交给网页
   if (collectBar && collectBar.contains(event.target)) return;   // 采集条自身的点击不算采集
+  if (collectSummaryEl && collectSummaryEl.contains(event.target)) return;   // 摘要浮层同理
 
   // 获取目标 DIV
   let targetDiv = event.target;
@@ -234,8 +239,9 @@ function addCollectedBlock(el, txt) {
     collectedBlocks.splice(existIdx, 1);
     el.classList.remove('fj-extractor-collected');
     clearHighlight();
-    if (collectedBlocks.length) setCollectBar(false);
-    else hideCollectBar();
+    if (collectedBlocks.length) { setCollectBar(false); persistCollectSession(); }
+    else { hideCollectBar(); clearCollectSession(); }
+    renderCollectSummary();
     showToast('已取消这一块', 1200);
     return;
   }
@@ -246,6 +252,206 @@ function addCollectedBlock(el, txt) {
   el.classList.add('fj-extractor-collected');
   clearHighlight();
   setCollectBar(false);
+  persistCollectSession();
+  renderCollectSummary();
+}
+
+// ========== 跨页续采：采集会话落到 storage 里，换页后自动接上 ==========
+const COLLECT_SESSION_KEY = 'collectSession';
+const COLLECT_SESSION_TTL = 60 * 60 * 1000;   // 1 小时没动过就作废
+
+// 用 local：content script 访问 session 需后台先设访问级别，local 不受此限制；
+// 会话由「确认/取消/Esc/超时」显式清理，不会长期残留
+function collectStore() {
+  return chrome.storage.local;
+}
+
+function readCollectSession(cb) {
+  try {
+    collectStore().get([COLLECT_SESSION_KEY], (r) => cb(((r || {})[COLLECT_SESSION_KEY]) || null));
+  } catch (e) { cb(null); }
+}
+
+function persistCollectSession() {
+  if (!collectedBlocks.length) return;
+  try {
+    collectStore().set({
+      [COLLECT_SESSION_KEY]: {
+        blocks: collectedBlocks.slice(),
+        active: true,
+        updatedAt: Date.now(),
+        url: location.href
+      }
+    });
+  } catch (e) {}
+  // 让后台临时注册 content.js，使新页面（翻页后）自动挂上续采
+  try { chrome.runtime.sendMessage({ action: 'COLLECT_SESSION_OPEN' }); } catch (e) {}
+}
+
+function clearCollectSession() {
+  try { collectStore().remove(COLLECT_SESSION_KEY); } catch (e) {}
+  try { chrome.runtime.sendMessage({ action: 'COLLECT_SESSION_CLOSE' }); } catch (e) {}
+}
+
+// ========== 已选摘要浮层（独立、可拖动） ==========
+let collectSummaryEl = null;
+
+function countBlockLines(t) {
+  return String(t || '').split(/\r?\n/).filter((s) => s.trim() !== '').length;
+}
+function countBlockSents(t) {
+  return String(t || '').split(/[。！？…]+/).filter((s) => s.trim() !== '').length;
+}
+
+function collectStats() {
+  let lines = 0, sents = 0;
+  collectedBlocks.forEach((t) => { lines += countBlockLines(t); sents += countBlockSents(t); });
+  return { n: collectedBlocks.length, lines, sents };
+}
+
+function ensureCollectSummary() {
+  if (collectSummaryEl && collectSummaryEl.isConnected) return collectSummaryEl;
+  const box = document.createElement('div');
+  box.id = 'fj-collect-summary';
+  box.style.cssText = 'position:fixed;right:16px;bottom:120px;width:252px;max-height:46vh;display:none;flex-direction:column;background:#fff;color:#1e293b;border:1px solid #cbd5e1;border-radius:10px;box-shadow:0 12px 32px rgba(15,23,42,.18);z-index:2147483646;font-family:system-ui,-apple-system,"Microsoft YaHei",sans-serif;font-size:12px;overflow:hidden;box-sizing:border-box;';
+
+  const head = document.createElement('div');
+  head.id = 'fj-sum-head';
+  head.style.cssText = 'display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 10px;background:#f8fafc;border-bottom:1px solid #e2e8f0;cursor:move;user-select:none;';
+  const title = document.createElement('span');
+  title.style.cssText = 'font-weight:600;';
+  title.textContent = '已选 ';
+  const countEl = document.createElement('span');
+  countEl.id = 'fj-sum-count';
+  countEl.textContent = '0';
+  const unit = document.createElement('span');
+  unit.textContent = ' 块';
+  title.appendChild(countEl);
+  title.appendChild(unit);
+  const closeEl = document.createElement('span');
+  closeEl.id = 'fj-sum-hide';
+  closeEl.textContent = '×';
+  closeEl.style.cssText = 'cursor:pointer;color:#94a3b8;font-size:14px;line-height:1;padding:0 2px;';
+  head.appendChild(title);
+  head.appendChild(closeEl);
+
+  const stats = document.createElement('div');
+  stats.id = 'fj-sum-stats';
+  stats.style.cssText = 'padding:6px 10px;color:#475569;border-bottom:1px solid #f1f5f9;';
+
+  const list = document.createElement('div');
+  list.id = 'fj-sum-list';
+  list.style.cssText = 'flex:1 1 auto;min-height:0;overflow-y:auto;padding:4px 0;';
+
+  const foot = document.createElement('div');
+  foot.style.cssText = 'display:flex;gap:8px;padding:8px 10px;border-top:1px solid #e2e8f0;background:#f8fafc;flex:0 0 auto;';
+  const clearBtn = document.createElement('button');
+  clearBtn.id = 'fj-sum-clear';
+  clearBtn.textContent = '清空';
+  clearBtn.style.cssText = 'flex:1 1 auto;height:24px;border:1px solid #cbd5e1;border-radius:6px;background:#fff;color:#334155;font-size:12px;line-height:1;cursor:pointer;';
+  const confirmBtn = document.createElement('button');
+  confirmBtn.id = 'fj-sum-confirm';
+  confirmBtn.textContent = '确认';
+  confirmBtn.style.cssText = 'flex:1 1 auto;height:24px;border:none;border-radius:6px;background:#10b981;color:#fff;font-size:12px;line-height:1;cursor:pointer;';
+  foot.appendChild(clearBtn);
+  foot.appendChild(confirmBtn);
+
+  box.appendChild(head);
+  box.appendChild(stats);
+  box.appendChild(list);
+  box.appendChild(foot);
+
+  // 浮层自身的事件不往下传（避免拖动/点击被判为页面点选）
+  ['mousedown', 'pointerdown', 'click', 'keydown', 'wheel'].forEach((t) => {
+    box.addEventListener(t, (e) => e.stopPropagation());
+  });
+
+  closeEl.addEventListener('click', () => { box.style.display = 'none'; });
+  clearBtn.addEventListener('click', () => { resetCollect(); });
+  confirmBtn.addEventListener('click', () => { finishCollect(); });
+
+  // 拖动：按住表头移动整个浮层（点关闭 × 不触发拖动）
+  head.addEventListener('pointerdown', (e) => {
+    if (e.target && e.target.closest && e.target.closest('#fj-sum-hide')) return;
+    e.preventDefault();
+    const r = box.getBoundingClientRect();
+    const offX = e.clientX - r.left;
+    const offY = e.clientY - r.top;
+    head.setPointerCapture(e.pointerId);
+    const move = (ev) => {
+      const left = Math.min(Math.max(0, ev.clientX - offX), window.innerWidth - r.width);
+      const top = Math.min(Math.max(0, ev.clientY - offY), window.innerHeight - r.height);
+      box.style.left = left + 'px';
+      box.style.top = top + 'px';
+      box.style.right = 'auto';
+      box.style.bottom = 'auto';
+    };
+    const up = () => {
+      head.removeEventListener('pointermove', move);
+      head.removeEventListener('pointerup', up);
+      head.removeEventListener('pointercancel', up);
+    };
+    head.addEventListener('pointermove', move);
+    head.addEventListener('pointerup', up);
+    head.addEventListener('pointercancel', up);
+  });
+
+  document.body.appendChild(box);
+  collectSummaryEl = box;
+  return box;
+}
+
+function hideCollectSummary() {
+  if (collectSummaryEl && collectSummaryEl.isConnected) collectSummaryEl.style.display = 'none';
+}
+
+function renderCollectSummary() {
+  const st = collectStats();
+  if (!st.n) { hideCollectSummary(); return; }
+  const box = ensureCollectSummary();
+  box.style.display = 'flex';
+  const countEl = box.querySelector('#fj-sum-count');
+  if (countEl) countEl.textContent = String(st.n);
+  const statsEl = box.querySelector('#fj-sum-stats');
+  if (statsEl) statsEl.textContent = `总 ${st.lines} 行 · 总 ${st.sents} 句`;
+  const list = box.querySelector('#fj-sum-list');
+  if (!list) return;
+  list.textContent = '';
+  collectedBlocks.forEach((t, i) => {
+    const row = document.createElement('div');
+    row.style.cssText = 'display:flex;align-items:center;gap:6px;padding:4px 10px;line-height:1.5;';
+    const idx = document.createElement('span');
+    idx.textContent = String(i + 1);
+    idx.style.cssText = 'flex:0 0 auto;min-width:14px;color:#94a3b8;';
+    const txt = document.createElement('span');
+    const flat = String(t || '').replace(/\s+/g, ' ').trim();
+    txt.textContent = flat.length > 18 ? flat.slice(0, 18) + '…' : flat;
+    txt.style.cssText = 'flex:1 1 auto;min-width:0;color:#334155;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;';
+    const meta = document.createElement('span');
+    meta.textContent = `${countBlockLines(t)}行 ${countBlockSents(t)}句`;
+    meta.style.cssText = 'flex:0 0 auto;color:#94a3b8;font-size:11px;';
+    const del = document.createElement('span');
+    del.textContent = '×';
+    del.title = '移除这一块';
+    del.style.cssText = 'flex:0 0 auto;cursor:pointer;color:#94a3b8;padding:0 2px;';
+    del.addEventListener('click', () => removeCollectedAt(i));
+    row.appendChild(idx);
+    row.appendChild(txt);
+    row.appendChild(meta);
+    row.appendChild(del);
+    list.appendChild(row);
+  });
+}
+
+function removeCollectedAt(i) {
+  if (i < 0 || i >= collectedBlocks.length) return;
+  const el = collectedEls[i];
+  if (el) { try { el.classList.remove('fj-extractor-collected'); } catch (e) {} }
+  collectedBlocks.splice(i, 1);
+  collectedEls.splice(i, 1);
+  if (collectedBlocks.length) { persistCollectSession(); setCollectBar(false); }
+  else { hideCollectBar(); clearCollectSession(); }
+  renderCollectSummary();
 }
 
 function ensureCollectBar() {
@@ -275,6 +481,21 @@ function ensureCollectBar() {
     try { chrome.storage.sync.set({ collectBlankLine }); } catch (err) {}
     syncCollectBlankBtn();
   });
+  // 「暂停/继续」：暂停后网页恢复正常点击（可翻页、展开、切页），已选内容保留
+  const pauseBtn = document.createElement('button');
+  pauseBtn.id = 'fj-collect-pause';
+  pauseBtn.textContent = '暂停';
+  pauseBtn.title = '暂停采集：网页恢复原来的点击（可翻页），点「继续」接着选';
+  pauseBtn.style.cssText = 'height:26px;padding:0 12px;border:1px solid #475569;border-radius:20px;background:transparent;color:#cbd5e1;font-size:12px;line-height:1;cursor:pointer;';
+  pauseBtn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    e.preventDefault();
+    collectPaused = !collectPaused;
+    clearHighlight();
+    syncCollectPauseState();
+    setCollectBar(false);
+    showToast(collectPaused ? '⏸ 已暂停采集，网页可正常点击' : '▶ 已继续采集', 1800);
+  });
   ok.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); finishCollect(); });
   cancel.addEventListener('click', (e) => { e.stopPropagation(); e.preventDefault(); keepCollecting(); });
   // 气泡阶段拦截即可（不要用捕获阶段，捕获阶段 stopPropagation 会拦住条内按钮自己的 click）
@@ -282,12 +503,26 @@ function ensureCollectBar() {
     collectBar.addEventListener(t, (e) => e.stopPropagation());
   });
   collectBar.appendChild(label);
+  collectBar.appendChild(pauseBtn);
   collectBar.appendChild(blankBtn);
   collectBar.appendChild(ok);
   collectBar.appendChild(cancel);
   document.body.appendChild(collectBar);
   syncCollectBlankBtn();
+  syncCollectPauseState();
   return collectBar;
+}
+
+// 暂停按钮与采集条提示同步
+function syncCollectPauseState() {
+  const btn = collectBar && collectBar.querySelector('#fj-collect-pause');
+  if (!btn) return;
+  btn.textContent = collectPaused ? '继续' : '暂停';
+  btn.style.borderColor = collectPaused ? '#f59e0b' : '#475569';
+  btn.style.background = collectPaused ? 'rgba(245,158,11,.22)' : 'transparent';
+  btn.style.color = collectPaused ? '#fde68a' : '#cbd5e1';
+  const cancelBtn = collectBar.querySelector('#fj-collect-cancel');
+  if (cancelBtn && collectPaused) cancelBtn.style.display = 'none';
 }
 
 // ask=true：已松手，提示「已采集 N 块，是否确认」
@@ -295,13 +530,17 @@ function ensureCollectBar() {
 function setCollectBar(ask) {
   const bar = ensureCollectBar();
   const n = collectedBlocks.length;
-  bar.querySelector('#fj-collect-label').textContent = ask
-    ? `已连续采集 ${n} 块，是否确认？`
-    : (isCtrlHeld
-      ? `连续采集中 · 已采集 ${n} 块，松开 Ctrl 确认`
-      : `已采集 ${n} 块，可继续点选，或点「确认」`);
-  bar.querySelector('#fj-collect-cancel').style.display = ask ? '' : 'none';
+  bar.querySelector('#fj-collect-label').textContent = collectPaused
+    ? `已暂停采集（已选 ${n} 块）· 网页可正常点击，点「继续」接着选`
+    : (ask
+      ? `已连续采集 ${n} 块，是否确认？`
+      : (isCtrlHeld
+        ? `连续采集中 · 已采集 ${n} 块，松开 Ctrl 确认`
+        : `已采集 ${n} 块，继续点选；翻页请点「暂停」`));
+  bar.querySelector('#fj-collect-cancel').style.display = (ask && !collectPaused) ? '' : 'none';
+  bar.querySelector('#fj-collect-ok').style.display = collectPaused ? 'none' : '';
   bar.style.display = 'flex';
+  renderCollectSummary();
 }
 
 function hideCollectBar() { if (collectBar) collectBar.style.display = 'none'; }
@@ -383,10 +622,13 @@ function finishCollect() {
 }
 
 function resetCollect() {
+  collectPaused = false;
   collectedEls.forEach((el) => { try { el.classList.remove('fj-extractor-collected'); } catch (e) {} });
   collectedEls = [];
   collectedBlocks = [];
   hideCollectBar();
+  hideCollectSummary();
+  clearCollectSession();
 }
 
 function extractTextFromDiv(divElement) {
@@ -5645,7 +5887,7 @@ function showToast(msg, duration = 2000, iconHtml = '') {
 }
 
 
-function activateMode() {
+function activateMode(silentResume) {
   console.log('[DEBUG] ===== 进入 activateMode =====, isSelectionMode:', isSelectionMode);
   if (isSelectionMode) return;
 
@@ -5687,6 +5929,26 @@ function activateMode() {
     document.addEventListener('click', onClickHandler, true);
     document.addEventListener('keydown', onKeyDown);
     document.addEventListener('keyup', onKeyUp);
+
+    // 跨页续采：翻页后已选块只显示在摘要浮层里，不自动进选择模式；
+    // 等用户点图标真正进入模式时，从这里把已选块接上（内存里没有就从存储补一次）
+    if (collectedBlocks.length) {
+      setCollectBar(false);
+      syncCollectPauseState();
+      renderCollectSummary();
+    } else {
+      readCollectSession((sess) => {
+        if (!sess || !sess.active || !Array.isArray(sess.blocks)) return;
+        if (Date.now() - (Number(sess.updatedAt) || 0) > COLLECT_SESSION_TTL) return;
+        try { if (new URL(sess.url || '').origin !== location.origin) return; } catch (e) { return; }
+        if (collectedBlocks.length) return;
+        const blocks = sess.blocks.filter((t) => String(t || '').trim());
+        if (!blocks.length) return;
+        collectedBlocks = blocks.slice();
+        setCollectBar(false);
+        renderCollectSummary();
+      });
+    }
     
     const tail = 'Ctrl 连选，Esc 退出';
     if (smartMode) {
@@ -5818,5 +6080,29 @@ chrome.runtime.onMessage.addListener((request, sender, sendResponse) => {
     const payload = res && res.sjPendingPoem;
     if (document.readyState === 'complete') run(payload);
     else window.addEventListener('load', () => run(payload), { once: true });
+  });
+})();
+
+// ========== 跨页续采：页面加载时恢复已选块，但**不自动进入选择模式** ==========
+// 采集会话由 background 在收到 COLLECT_SESSION_OPEN 后临时注册本脚本触发，结束后注销。
+// 翻页后只把已选摘要显示出来，用户点扩展图标时才接上（见 activateMode 里的补齐逻辑）
+(function initCollectResume() {
+  readCollectSession((sess) => {
+    if (!sess || !sess.active) return;
+    const blocks = Array.isArray(sess.blocks) ? sess.blocks.filter((t) => String(t || '').trim()) : [];
+    if (!blocks.length) return;
+    if (Date.now() - (Number(sess.updatedAt) || 0) > COLLECT_SESSION_TTL) { clearCollectSession(); return; }
+    // 只在同一个站点内恢复：换站后不该再弹摘要
+    try { if (new URL(sess.url || '').origin !== location.origin) return; } catch (e) { return; }
+    if (isSelectionMode) return;
+    if (collectedBlocks.length) return;
+    collectedBlocks = blocks.slice();
+    collectedEls = [];
+    // 先按「暂停」恢复：采集条上出现「继续」，鼠标不接管页面；点「继续」才开始接着选
+    collectPaused = true;
+    activateMode(true);
+    renderCollectSummary();
+    persistCollectSession();     // 刷新时间戳，继续翻页仍能接着显示
+    showToast(`已保留 ${collectedBlocks.length} 块；点采集条「继续」接着选`, 3000, TOAST_ICON_CURSOR);
   });
 })();
